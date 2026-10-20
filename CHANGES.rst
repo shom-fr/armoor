@@ -167,6 +167,20 @@ Bug fixes
   like in ``cf_generic.cfg`` and xoa. Both files keep ``z`` as an alternate
   name of ``level``, unlike xoa, since it is armoor's vertical dimension.
 
+Refactoring
+-----------
+
+- ``armoor.interp.grid2loc`` (and so ``grid2section``, the ``cloud`` colocation
+  and ``armoor-interp-horizontal --cloud/--section``) interpolates with
+  ``xoa.interp.Interpolator`` instead of ``xoa.regrid.grid2loc``, chunk by chunk:
+  the result stays lazy with dask, so the memory no longer grows with the size
+  of the files, and the values are the same. The vertical dimension may have
+  any name, a depth on the horizontal grid is interpolated even when it does
+  not depend on time, and the coordinates that are not horizontal are kept.
+
+- ``grid2track`` and ``armoor.diags.parcels`` import ``grid2loc`` from
+  ``xoa.interp``, where it is defined, instead of ``xoa.regrid``.
+
 v2026.10.0
 ==========
 
