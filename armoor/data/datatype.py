@@ -268,6 +268,7 @@ class DataMeteo(DataOceanModel):
 
 class DataEddies(DataType):
     """Eddy-detection tool output (py-eddy-tracker, sacso, shoot)."""
+
     # sort-time keys are used to gather subdatasets in case of trange
     name = "eddies"
     fmts = ("eddy_pet", "eddy_sacso", "eddy_shoot")
