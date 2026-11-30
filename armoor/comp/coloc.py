@@ -1,5 +1,6 @@
 import gc
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Tuple
 
@@ -29,6 +30,12 @@ from armoor.data.datatype import get_data_type_by_name
 from armoor.data.load import StagedDataset
 
 logger = logging.getLogger(__name__)
+
+# Number of colocation files written at the same time. The colocated data is
+# already computed when saved: writing a pair of small zarr stores is bound by
+# the latency of the file system, and 8 threads write them several times
+# faster than one on the Lustre scratch of belenos (see armoor.comp.output).
+MAX_CONCURRENT_WRITES = 8
 
 
 class AbstractColocation(SubclassingMethodRegistry):
@@ -984,24 +991,28 @@ def _save_colocation_results(dssref, dssprod, staged):
         List of output file paths.
     """
     logger.info("Save coloc data in zarr")
-    paths = []
+    futures = []
 
-    for ids in range(len(dssref)):
-        dsref = dssref[ids]
-        dsprod = dssprod[ids]
+    # Pairs written several at once; paths returned in the order of the pairs.
+    # Two pairs with the same file name would write the same store at once:
+    # these are written one after the other, the last one wins as before.
+    suffixes = [(ds.attrs["data_name"], ds.range.suffix) for ds in dssref]
+    nthreads = MAX_CONCURRENT_WRITES if len(set(suffixes)) == len(suffixes) else 1
+    with ThreadPoolExecutor(nthreads) as pool:
+        for dsref, dsprod in zip(dssref, dssprod):
+            dirout = staged.output_dir(
+                "coloc",
+                ref_name=dsref.attrs["data_name"],
+                prod_name=dsprod.attrs["data_name"],
+            )
+            dirout.mkdir(parents=True, exist_ok=True)
+            futures.append(pool.submit(save_datasets, dsref, dsprod, dirout, staged=staged))
 
-        dirout = staged.output_dir(
-            "coloc",
-            ref_name=dsref.attrs["data_name"],
-            prod_name=dsprod.attrs["data_name"],
-        )
-        dirout.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for future in futures:
+            paths.extend(future.result())
 
-        ncout_ref, ncout_prod = save_datasets(dsref, dsprod, dirout, staged=staged)
-
-        paths.append(ncout_ref)
-        paths.append(ncout_prod)
-
+    for dsref, dsprod in zip(dssref, dssprod):
         dsref.close()
         dsprod.close()
 

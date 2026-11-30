@@ -1810,6 +1810,60 @@ class TestProcessFunctions:
         assert "zone1" in ncouts
         assert ncouts["zone1"] == {}
 
+    @staticmethod
+    def _pairs(ndays, same_name=False):
+        """Pairs of datasets of one day each, as cut by the time ranges."""
+        time = pd.date_range("2023-01-01", periods=ndays, freq="D")
+        dssref, dssprod = [], []
+        for i in range(ndays):
+            for kind, out in (("reference", dssref), ("product", dssprod)):
+                ds = xr.Dataset(
+                    {"ptemp": (["time", "z"], np.full((1, 2), float(i)))},
+                    coords={"time": time[i : i + 1]},
+                    attrs={"data_name": kind, "time": f"day{0 if same_name else i}"},
+                )
+                out.append(ds)
+        return dssref, dssprod
+
+    @pytest.mark.parametrize(("same_name", "expected_max"), [(False, 3), (True, 1)])
+    def test_save_colocation_results_concurrent(
+        self, tmp_path, monkeypatch, same_name, expected_max
+    ):
+        """The pairs are written several at once, one by one if their names clash."""
+        import threading
+        import time
+
+        from armoor.comp import coloc
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(coloc, "MAX_CONCURRENT_WRITES", 3)
+        save = coloc.save_datasets
+        lock = threading.Lock()
+        state = {"running": 0, "max": 0}
+
+        def slow_save(*args, **kwargs):
+            with lock:
+                state["running"] += 1
+                state["max"] = max(state["max"], state["running"])
+            time.sleep(0.05)
+            try:
+                return save(*args, **kwargs)
+            finally:
+                with lock:
+                    state["running"] -= 1
+
+        monkeypatch.setattr(coloc, "save_datasets", slow_save)
+        dssref, dssprod = self._pairs(6, same_name=same_name)
+        staged = StagedDataset("", metazone="zone1", comp_func="comp_argo")
+        paths = _save_colocation_results(dssref, dssprod, staged)
+        assert state["max"] == expected_max
+        assert len(paths) == 12
+        names = [Path(str(p)).name for p in paths]
+        assert names[0::2] == [n.replace("prod", "ref", 1) for n in names[1::2]]
+        if not same_name:
+            days = [xr.open_zarr(str(p)).ptemp.values[0, 0] for p in paths[0::2]]
+            assert days == [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+
     def test_save_colocation_results_returns_paths(self):
         """Test that _save_colocation_results returns output paths."""
         with patch("armoor.comp.coloc.save_datasets") as mock_save:
