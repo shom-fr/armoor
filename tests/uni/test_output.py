@@ -571,3 +571,22 @@ class TestConcurrentWrites:
         monkeypatch.setattr(comp_output, "_WRITE_SLOTS", threading.BoundedSemaphore(3))
         assert run()["diagdisp_sel"]["MZ"] == expected
         assert state["max"] == 3
+
+
+def test_hpc_split_input_zarrs(tmp_path, monkeypatch):
+    """The datasets whose load JSON is given are not loaded again."""
+    from armoor.cli.hpc import _split_input_zarrs
+
+    monkeypatch.chdir(tmp_path)
+    run = tmp_path / ".armoor_hpc_comp_argo_20261130T091206"
+    run.mkdir()
+    for key in ("ARGO", "croco1", "other"):
+        (run / f"load_{key}.json").write_text("{}")
+    given = [f"{run.name}/load_{key}.json" for key in ("croco1", "ARGO", "other")]
+    keys = ["ARGO", "glo12", "croco1", "croco4"]
+    to_load, reused = _split_input_zarrs(keys, given)
+    assert to_load == ["glo12", "croco4"]
+    assert reused == [str(run / f"load_{key}.json") for key in ("croco1", "ARGO", "other")]
+    assert _split_input_zarrs(keys, None) == (keys, [])
+    with pytest.raises(ArmoorError, match="not found"):
+        _split_input_zarrs(keys, [f"{run.name}/load_glo12.json"])

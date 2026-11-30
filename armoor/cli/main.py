@@ -465,6 +465,7 @@ def _dispatch_data(parser):
             sys.argv,
             ini_schema=DATA_INI,
             stage1_label="output",
+            input_zarrs=getattr(args, "input_zarrs", None),
         )
         return
 
@@ -840,6 +841,7 @@ def _dispatch_comp(func_comp, parser, kw_comp_factory):
             sys.argv,
             ini_schema=COMP_INI,
             stage1_label="comp",
+            input_zarrs=getattr(args, "input_zarrs", None),
         )
         return
 

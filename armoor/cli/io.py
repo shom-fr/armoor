@@ -108,7 +108,9 @@ def add_comp_parser_arguments(
         default=None,
         metavar='JSON,...',
         help="Comma-separated list of zarr-paths JSON files produced by Wave 0 load jobs. "
-        "When provided, load_datasets() is skipped.",
+        "When provided, load_datasets() is skipped. With --hosts-cfg, the "
+        "load_<dataset>.json files of a previous run are reused: Wave 0 only "
+        "loads the datasets without one.",
     )
 
 

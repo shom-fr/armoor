@@ -57,6 +57,7 @@ def run_hpc(
     run_dir: Optional[Path] = None,
     ini_schema: Optional[str] = None,
     stage1_label: str = "comp",
+    input_zarrs: Optional[list[str]] = None,
 ) -> None:
     """Run the armoor comp/data pipeline as HPC jobs, supervising all waves.
 
@@ -79,6 +80,9 @@ def run_hpc(
     stage1_label : str — internal label for Wave 1 ("comp" for
         armoor-comp-\*, "output" for armoor-data), used for job/log names
         and to look up time_<label>/ncpus_<label> in the [hpc] section.
+    input_zarrs : list of str|None — --input-zarrs of the user: JSON files
+        of the loads of a previous run, reused instead of loading again the
+        datasets they belong to (see `_split_input_zarrs`).
     """
     from armoor import ArmoorError
 
@@ -113,14 +117,15 @@ def run_hpc(
     # ------------------------------------------------------------------
     mz_str = ",".join(metazones_list)
     dataset_keys = _get_dataset_keys(cfgfile, ini_schema)
-    use_wave0 = len(dataset_keys) > 0
+    keys_to_load, reused_jsons = _split_input_zarrs(dataset_keys, input_zarrs)
+    use_wave0 = len(keys_to_load) > 0
 
     load_jsons = {}  # dataset_key → Path(json)
     try:
         if use_wave0:
             load_jobs = []
             ncpus_load = hpc_cfg.get("ncpus_load", HPC_DEFAULTS["ncpus_load"])
-            for dkey in dataset_keys:
+            for dkey in keys_to_load:
                 subdir = run_dir / f"load_{dkey}"
                 subdir.mkdir(exist_ok=True)
                 load_json = run_dir / f"load_{dkey}.json"
@@ -160,8 +165,8 @@ def run_hpc(
             output_json = run_dir / f"output_{mz}.json"
             # Each Wave 1 job receives all dataset JSONs; it picks its own
             # metazone's zarr paths from each JSON at runtime.
-            all_jsons = [str(load_jsons[dkey]) for dkey in dataset_keys]
-            extra_zarrs = ",".join(all_jsons) if (use_wave0 and all_jsons) else None
+            all_jsons = reused_jsons + [str(load_jsons[dkey]) for dkey in keys_to_load]
+            extra_zarrs = ",".join(all_jsons) if all_jsons else None
             cmd = _build_stage_cmd(
                 original_argv,
                 mz,
@@ -597,6 +602,40 @@ def _build_load_cmd(original_argv, mz_str, dataset_key, output_json, n_workers=N
 
     _redirect_log_file_to_devnull(argv)
     return argv
+
+
+def _split_input_zarrs(dataset_keys, input_zarrs):
+    """Split the datasets between those to load and the loads to reuse.
+
+    A load JSON written by Wave 0 is named ``load_<dataset key>.json``: the
+    datasets whose JSON is given in `input_zarrs` are not loaded again.
+
+    Parameters
+    ----------
+    dataset_keys : list of str
+        Keys of the [data] section.
+    input_zarrs : list of str or None
+        Load JSON files given by the user with --input-zarrs.
+
+    Returns
+    -------
+    keys_to_load : list of str
+        Dataset keys to load in Wave 0, in the order of `dataset_keys`.
+    reused_jsons : list of str
+        Absolute paths of the given JSON files, all passed to Wave 1.
+    """
+    reused_jsons = [str(Path(path).resolve()) for path in input_zarrs or []]
+    for path in reused_jsons:
+        if not Path(path).is_file():
+            from armoor import ArmoorError
+
+            raise ArmoorError(f"--input-zarrs: file not found: {path}")
+    reused_keys = {Path(path).stem.removeprefix("load_") for path in reused_jsons}
+    keys_to_load = [dkey for dkey in dataset_keys if dkey not in reused_keys]
+    for dkey in dataset_keys:
+        if dkey in reused_keys:
+            logger.info(f"Dataset {dkey!r}: load reused from --input-zarrs")
+    return keys_to_load, reused_jsons
 
 
 def _mem(hpc_cfg, stage, scheduler):
