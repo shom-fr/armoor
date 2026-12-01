@@ -35,7 +35,7 @@ from armoor.misc import comma_separated, parse_coords, parse_qc_tuple
 
 
 from armoor.cli import FILTERS_INI, COMP_INI, DATA_INI, METAZONES_INI, BULL_INI
-from armoor.cli.io import add_dask_parser_arguments, get_dask_args, add_comp_parser_arguments
+from armoor.cli.io import add_dask_parser_arguments, add_comp_parser_arguments
 from armoor.cli.log import add_logging_parser_arguments, main_setup_logging
 
 
@@ -233,7 +233,6 @@ def get_parser_data() -> ArgumentParser:
         formatter_class=ArmoorArgumentHelpFormatter,
     )
     add_logging_parser_arguments(parser)
-    add_dask_parser_arguments(parser)
     add_comp_parser_arguments(parser, has_coloc=False, default_jsonfile='ncs_filter.json')
 
     return parser
@@ -244,22 +243,13 @@ def main_data_pipeline(
     metafile: Path,
     metazones: list[str],
     jsonfile: Path,
-    ofilter: bool,
-    no_plot: bool,
-    plot_only: Optional[str],
-    input_json: Optional[Path],
-    kw_dask: tuple,
+    request,
     data_args: dict = {},
-    load_only: Optional[str] = None,
-    input_zarrs: Optional[list[str]] = None,
 ) -> None:
-    """Run (a stage of) the armoor-data pipeline: load, output, plot.
+    """Run stages of the armoor-data pipeline: load, output, plot.
 
-    Also serves as the per-wave worker entry point for the HPC pipeline
-    (`armoor.cli.hpc.run_hpc`) via the `load_only`/`input_zarrs`/`no_plot`/
-    `plot_only` arguments — same contract as `main_comp`, minus the
-    colocation stage (armoor-data has no coloc step; any interpolation
-    happens inside `load_datasets` itself, same as outside HPC mode).
+    Also the entry point of the HPC jobs (`armoor.cli.hpc.run_hpc`), which
+    each run a part of the stages.
 
     Parameters
     ----------
@@ -270,164 +260,56 @@ def main_data_pipeline(
     metazones : list of str
         Metazone names to process.
     jsonfile : Path
-        Output path for the final JSON listing generated files.
-    ofilter : bool
-        If True, stop after loading and write netcdf outputs.
-    no_plot : bool
-        If True, skip plotting (HPC Wave-1 mode: compute outputs only).
-    plot_only : str or None
-        If set, skip load/output and only plot this otype from
-        `input_json` (HPC Wave-3 mode).
-    input_json : Path or None
-        Zarr-outputs JSON to read from when `plot_only` is set.
-    kw_dask : tuple
-        Dask configuration arguments (n_workers, ...).
+        Output JSON: the input of the next stage when the run stops before
+        plotting, else the list of the generated files.
+    request : armoor.cli.io.StageRequest
+        Stages to run and their inputs.
     data_args : dict, optional
         Extra arguments (currently just ``tbound``).
-    load_only : str or None, optional
-        If set, only load this dataset key for all metazones and write its
-        zarr paths JSON (HPC Wave-0 mode).
-    input_zarrs : list of str or None, optional
-        Pre-loaded dataset JSONs to read from instead of calling
-        `load_datasets` (HPC Wave-1 mode).
-
-    Returns
-    -------
-    None
-        Results are written to `jsonfile` (and to zarr/netcdf/png files on
-        disk); nothing is returned.
     """
-    from xoa.cfgm import ConfigManager
-    from armoor.io import zarrs2netcdfs
-    from armoor.misc import dict_to_list
-    from armoor.cli.io import configure_dask_scheduler
-    from armoor.data.load import load_datasets, StagedDataset
+    from armoor.data.load import load_datasets
 
-    configure_dask_scheduler(kw_dask)
+    def output(zarr, metazones, outputs):
+        from armoor.data.output import main_output
 
-    start_time = time.time()
-
-    cfg = ConfigManager(DATA_INI).load(str(cfgfile))
-
-    if not cfg:
-        raise ArmoorError("Data section empty: Check [data] in your cfgfile.")
-
-    ofmt = cfg["outputs"].get("fmt", [])
-    jsonfile = str(jsonfile).format(func_comp="data")
-
-    # --- plot-only mode: skip the full pipeline, read outputs from JSON ---
-    if plot_only is not None:
-        if input_json is None:
-            raise ArmoorError("--plot-only requires --input-json.")
-        if "png" not in ofmt:
-            logger.warning("--plot-only requested but 'png' not in outputs fmt — nothing to do.")
-            return
-        from armoor.data.plot import main_plot as plot_data
-
-        metas = ConfigManager(METAZONES_INI).load(str(metafile))
-        metazones = check_metazones_in(metazones, metas, **data_args)
-        with open(input_json) as f:
-            zarr_outputs = json.load(f)
-        if plot_only not in zarr_outputs:
-            logger.warning(f"otype '{plot_only}' not found in {input_json} — skipping.")
-            return
-        png_paths = plot_data(
-            {plot_only: zarr_outputs[plot_only]}, metazones, cfg.get("outputs"), kw_dask=kw_dask
-        )
-        if png_paths:
-            _write_json(jsonfile, png_paths)
-            logger.info(f"Find the list of generated files in: {jsonfile}")
-        elapsed = time.time() - start_time
-        logger.info(f"Execution time: {elapsed:.1f} seconds")
-        return
-
-    # --- Normal pipeline ---
-    metas = ConfigManager(METAZONES_INI).load(str(metafile))
-    metazones = check_metazones_in(metazones, metas, **data_args)
-
-    if load_only is not None:
-        # Wave 0 mode: load a single dataset for all metazones.
-        dataset_cfg = {load_only: cfg["data"][load_only]}
-        logger.info(f"Wave 0: loading dataset '{load_only}' × {len(metazones)} metazone(s)")
-        ncouts = load_datasets(dataset_cfg, metazones, "data")
-        mz_paths = {}
-        for nc in ncouts or []:
-            if nc is None:
-                continue
-            mz_name = getattr(nc, "metazone", None) or Path(nc).parts[2]
-            mz_paths.setdefault(mz_name, []).append(str(Path(nc).resolve()))
-        _write_json(jsonfile, mz_paths)
-        return
-
-    logger.info(f"Processing {len(cfg['data'])} datasets × {len(metazones)} metazones")
-
-    if input_zarrs is not None:
-        # Wave 1 mode: read pre-loaded zarrs, skip load_datasets
-        mz_name = list(metazones.keys())[0]
-        zarr = []
-        for zarr_json in input_zarrs:
-            try:
-                with open(zarr_json) as f:
-                    paths = json.load(f)
-                zarr.extend(
-                    StagedDataset(p, metazone=mz_name, comp_func="data", stage="load")
-                    for p in paths.get(mz_name, [])
+        zarr_outputs = main_output(zarr, metazones, outputs)
+        if not zarr_outputs:
+            if any(isinstance(v, dict) for v in outputs.values()):
+                logger.info(
+                    "No output produced: every output sub-section was rejected "
+                    "(see messages above). Interpolated data is available in data/interp/"
                 )
-            except FileNotFoundError:
-                logger.warning(f"Input zarr JSON not found (skipping): {zarr_json}")
-    else:
-        zarr = load_datasets(cfg["data"], metazones, "data")
+            else:
+                logger.info(
+                    "No output sub-section defined. Interpolated data is available in data/interp/"
+                )
+        return zarr_outputs
 
-    if ofilter:
-        zarr = [str(z) for z in zarr]
-        ncs_outputs = zarrs2netcdfs(zarr)
-        _write_json(jsonfile, ncs_outputs)
-        return
+    def plot(zarr_outputs, metazones, outputs, kw_dask):
+        from armoor.data.plot import main_plot
 
-    from armoor.data.output import main_output as output_data
+        return main_plot(zarr_outputs, metazones, outputs, kw_dask=kw_dask)
 
-    zarr_outputs = output_data(zarr, metazones, cfg.get("outputs", {}).copy())
-
-    if not zarr_outputs:
-        if any(isinstance(v, dict) for v in cfg.get("outputs", {}).values()):
-            logger.info(
-                "No output produced: every output sub-section was rejected "
-                "(see messages above). "
-                "Interpolated data is available in data/interp/"
-            )
-        else:
-            logger.info(
-                "No output sub-section defined. Interpolated data is available in data/interp/"
-            )
-        return
-
-    if no_plot:
-        # HPC sub-job: save nested dict {otype: {mz: [paths]}} for merge step
-        _write_json(jsonfile, zarr_outputs)
-    else:
-        png_paths = []
-        if "png" in ofmt:
-            from armoor.data.plot import main_plot as plot_data
-
-            png_paths = plot_data(zarr_outputs, metazones, cfg.get("outputs"), kw_dask=kw_dask)
-
-        zarr_outputs = dict_to_list(zarr_outputs)
-        if "png" in ofmt and png_paths:
-            _write_json(jsonfile, png_paths)
-        elif "netcdf" in ofmt:
-            ncs_outputs = zarrs2netcdfs(zarr_outputs)
-            _write_json(jsonfile, ncs_outputs)
-        elif "zarr" in ofmt:
-            _write_json(jsonfile, zarr_outputs)
-
-    logger.info(f"Find the list of generated files in: {jsonfile}")
-
-    elapsed = time.time() - start_time
-    logger.info(f"Execution time: {elapsed:.1f} seconds")
+    _run_pipeline(
+        DATA_INI,
+        cfgfile,
+        metafile,
+        metazones,
+        "data",
+        jsonfile,
+        request,
+        check_kwargs=data_args,
+        load=lambda cfg_data, mzs: load_datasets(cfg_data, mzs, "data"),
+        coloc=None,
+        output=output,
+        plot=plot,
+    )
 
 
 def _dispatch_data(parser):
     """Common dispatch logic for the armoor-data entry point."""
+    from armoor.cli.io import get_stage_request
+
     _init_heavy()
     args = parser.parse_args()
     main_setup_logging(args)
@@ -435,18 +317,11 @@ def _dispatch_data(parser):
     if not args.cfgfile.exists():
         raise ArmoorError(f"File not found: {args.cfgfile}.")
 
-    kw_dask = get_dask_args(args)
+    request = get_stage_request(args)
     data_args = {"tbound": args.tbound}
 
-    hosts_cfg = getattr(args, "hosts_cfg", None)
-    scheduler, host = _detect_scheduler(hosts_cfg)
-    if (
-        scheduler != "background"
-        and not args.filters_only
-        and not args.no_plot
-        and args.plot_only is None
-        and getattr(args, "load_only", None) is None
-    ):
+    scheduler, host = _detect_scheduler(args.hosts_cfg)
+    if scheduler != "background":
         from armoor.cli.hpc import run_hpc
         import sys
 
@@ -458,10 +333,7 @@ def _dispatch_data(parser):
             args.metazones,
             "data",
             args.jsonfile,
-            args.filters_only,
-            False,
-            data_args,
-            kw_dask,
+            request,
             sys.argv,
             ini_schema=DATA_INI,
             stage1_label="output",
@@ -473,14 +345,8 @@ def _dispatch_data(parser):
         args.metazonesfile,
         args.metazones,
         args.jsonfile,
-        args.filters_only,
-        args.no_plot,
-        args.plot_only,
-        args.input_json,
-        kw_dask,
+        request,
         data_args=data_args,
-        load_only=getattr(args, "load_only", None),
-        input_zarrs=getattr(args, "input_zarrs", None),
     )
 
 
@@ -583,225 +449,276 @@ def _detect_scheduler(hosts_cfg=None):
     return scheduler, host
 
 
+def _absolute_paths(obj):
+    """Return `obj` with every path made absolute, in nested dicts and lists."""
+    if isinstance(obj, dict):
+        return {key: _absolute_paths(value) for key, value in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_absolute_paths(value) for value in obj]
+    return str(Path(obj).resolve())
+
+
+def _read_json(path, option):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        raise ArmoorError(f"{option}: file not found: {path}") from None
+
+
+def _read_load_jsons(paths, metazones, func_comp):
+    """Read the zarr paths of the metazones from load JSON files."""
+    from armoor.data.load import StagedDataset
+
+    zarr = []
+    for path in paths:
+        content = _read_json(path, "--from-load")
+        for mz_name in metazones:
+            # A JSON round-trip strips the StagedDataset attributes: re-wrap
+            # the paths so that the next stages have rich objects again.
+            zarr.extend(
+                StagedDataset(p, metazone=mz_name, comp_func=func_comp, stage="load")
+                for p in content.get(mz_name, [])
+            )
+    return zarr
+
+
+def _reused_dataset_keys(paths):
+    """Return the dataset keys of the load JSON files named load_<key>.json."""
+    return {
+        Path(path).stem.removeprefix("load_")
+        for path in paths or []
+        if Path(path).name.startswith("load_")
+    }
+
+
+def _load_json(zarr):
+    """Return the load JSON content ``{metazone: [zarr]}`` of loaded paths."""
+    mz_paths = {}
+    for nc in zarr or []:
+        if nc is None:
+            continue
+        mz_name = getattr(nc, "metazone", None) or Path(nc).parts[2]
+        mz_paths.setdefault(mz_name, []).append(str(Path(nc).resolve()))
+    return mz_paths
+
+
+def _select_outputs(outputs, otypes):
+    """Keep the [outputs] sub-sections of the given output types."""
+    outputs = outputs.copy()
+    if otypes is None:
+        return outputs
+    found = set()
+    for key in list(outputs):
+        if isinstance(outputs[key], dict):
+            if outputs[key].get("otype") in otypes:
+                found.add(outputs[key].get("otype"))
+            else:
+                del outputs[key]
+    for otype in otypes:
+        if otype not in found:
+            logger.warning(f"--otypes: no {otype!r} sub-section in [outputs].")
+    return outputs
+
+
+def _write_netcdf_list(jsonfile, zarrs, ofmt):
+    """Convert zarr stores to NetCDF if asked by [outputs] fmt, and list them."""
+    if "netcdf" not in ofmt:
+        return
+    from armoor.io import zarrs2netcdfs
+
+    path = Path(jsonfile).with_suffix(".netcdf.json")
+    _write_json(path, zarrs2netcdfs([str(z) for z in zarrs]))
+    logger.info(f"Find the list of NetCDF files in: {path}")
+
+
+def _run_pipeline(
+    ini,
+    cfgfile,
+    metafile,
+    metazones,
+    func_comp,
+    jsonfile,
+    request,
+    check_kwargs,
+    load,
+    coloc,
+    output,
+    plot,
+):
+    """Run the stages of a request, see `main_comp` and `main_data_pipeline`.
+
+    Parameters
+    ----------
+    ini : str
+        Schema of the configuration file.
+    check_kwargs : dict
+        Keyword arguments of `check_metazones_in`.
+    load, coloc, output, plot : callable or None
+        The stages: ``load(cfg_data, metazones)``, ``coloc(zarr, metazones)``
+        (None if the pipeline has none), ``output(zarr, metazones, outputs)``
+        and ``plot(zarr_outputs, metazones, outputs, kw_dask)``.
+    """
+    from xoa.cfgm import ConfigManager
+
+    from armoor.cli.io import configure_dask_scheduler
+    from armoor.misc import dict_to_list
+
+    configure_dask_scheduler(request.kw_dask)
+
+    logger.info("Initial diagnostic:")
+    monitor_performance()
+    start_time = time.time()
+
+    cfg = ConfigManager(ini).load(str(cfgfile))
+    if not cfg:
+        raise ArmoorError("Data section empty: Check [data] in your cfgfile.")
+    ofmt = cfg["outputs"].get("fmt") or []
+    outputs = _select_outputs(cfg.get("outputs", {}), request.otypes)
+    jsonfile = str(jsonfile).format(func_comp=func_comp)
+    metazones = check_metazones_in(
+        metazones, ConfigManager(METAZONES_INI).load(str(metafile)), **check_kwargs
+    )
+    logger.info(f"Stages: {', '.join(request.stages)}")
+
+    def done(content, zarrs=None):
+        _write_json(jsonfile, content)
+        if zarrs is not None:
+            _write_netcdf_list(jsonfile, zarrs, ofmt)
+        logger.info(f"Find the list of generated files in: {jsonfile}")
+        logger.info(f"Execution time: {time.time() - start_time:.1f} seconds")
+        logger.info("Final diagnostic:")
+        monitor_performance()
+
+    # --- load ---
+    data = None
+    if "load" in request.stages:
+        keys = request.datasets or list(cfg["data"])
+        unknown = [key for key in keys if key not in cfg["data"]]
+        if unknown:
+            raise ArmoorError(f"--datasets: unknown dataset(s) {unknown}, see [data].")
+        reused = _reused_dataset_keys(request.from_load)
+        to_load = {key: cfg["data"][key] for key in keys if key not in reused}
+        for key in keys:
+            if key in reused:
+                logger.info(f"Dataset {key!r}: load reused from --from-load")
+        data = _read_load_jsons(request.from_load or [], metazones, func_comp)
+        if to_load:
+            logger.info(f"Loading {len(to_load)} dataset(s) × {len(metazones)} metazone(s)")
+            data += [z for z in load(to_load, metazones) or [] if z is not None]
+        if request.last == "load":
+            return done(_load_json(data), zarrs=data)
+    elif request.from_load:
+        data = _read_load_jsons(request.from_load, metazones, func_comp)
+
+    # --- coloc ---
+    if coloc is not None and "coloc" in request.stages:
+        data = coloc(data, metazones)
+        if request.last == "coloc":
+            return done(_absolute_paths(data), zarrs=dict_to_list(data))
+    elif coloc is not None and request.from_coloc is not None:
+        data = _read_json(request.from_coloc, "--from-coloc")
+
+    # --- output ---
+    if "output" in request.stages:
+        zarr_outputs = output(data, metazones, outputs)
+        if not zarr_outputs:
+            return
+        if request.last == "output":
+            return done(zarr_outputs)
+    else:
+        zarr_outputs = _read_json(request.from_output, "--from-output")
+        if request.otypes is not None:
+            zarr_outputs = {k: v for k, v in zarr_outputs.items() if k in request.otypes}
+
+    # --- plot ---
+    png_paths = []
+    if "png" in ofmt:
+        png_paths = plot(zarr_outputs, metazones, outputs, request.kw_dask)
+    elif request.stages == ("plot",):
+        logger.warning("Only the plot stage requested but 'png' not in outputs fmt: nothing to do.")
+        return
+    zarr_list = dict_to_list(zarr_outputs)
+    if png_paths:
+        done(png_paths)
+    elif "netcdf" in ofmt:
+        from armoor.io import zarrs2netcdfs
+
+        done(zarrs2netcdfs([str(z) for z in zarr_list]))
+    else:
+        done([str(z) for z in zarr_list])
+
+
 def main_comp(
     cfgfile: Path,
     metafile: Path,
     metazones: list[str],
     func_comp: str,
     jsonfile: Path,
-    ofilter: bool,
-    ocoloc: bool,
-    no_plot: bool,
-    plot_only: Optional[str],
-    input_json: Optional[Path],
-    kw_dask: tuple,
+    request,
     comp_args: dict = {},
-    load_only: Optional[str] = None,
-    input_zarrs: Optional[list[str]] = None,
 ) -> None:
-    """Run (a stage of) the armoor-comp-* pipeline: load, colocate, output, plot.
+    """Run stages of an armoor-comp-* pipeline: load, coloc, output, plot.
 
-    Also serves as the per-wave worker entry point for the HPC pipeline
-    (`armoor.cli.hpc.run_hpc`) via the `load_only`/`input_zarrs`/`no_plot`/
-    `plot_only` arguments, which each activate a single-stage mode instead
-    of running the full pipeline.
+    Also the entry point of the HPC jobs (`armoor.cli.hpc.run_hpc`), which
+    each run a part of the stages.
 
     Parameters
     ----------
     cfgfile : Path
-        Path to the comp.ini-schema data/outputs configuration file.
+        Path to the comp.ini-schema configuration file.
     metafile : Path
         Path to the metazones.ini-schema metazone configuration file.
     metazones : list of str
         Metazone names to process.
     func_comp : str
-        Comparison type identifier (e.g. ``"comp_sst"``).
+        Comparison type, e.g. ``"comp_argo"``.
     jsonfile : Path
-        Output path for the final JSON listing generated files (may contain
-        a ``{func_comp}`` placeholder).
-    ofilter : bool
-        If True, stop after filtering/loading and write netcdf outputs.
-    ocoloc : bool
-        If True, stop after colocation and write netcdf outputs.
-    no_plot : bool
-        If True, skip plotting (HPC Wave-1 mode: compute outputs only).
-    plot_only : str or None
-        If set, skip load/coloc/output and only plot this otype from
-        `input_json` (HPC Wave-3 mode).
-    input_json : Path or None
-        Zarr-outputs JSON to read from when `plot_only` is set.
-    kw_dask : tuple
-        Dask configuration arguments (n_workers, ...).
+        Output JSON: the input of the next stage when the run stops before
+        plotting, else the list of the generated files.
+    request : armoor.cli.io.StageRequest
+        Stages to run and their inputs.
     comp_args : dict, optional
-        Extra comparison-specific arguments (e.g. ``qc``, ``tbound``,
-        ``radius``, ``freq_drift``, ``period_drift``).
-    load_only : str or None, optional
-        If set, only load this dataset key for all metazones and write its
-        zarr paths JSON (HPC Wave-0 mode).
-    input_zarrs : list of str or None, optional
-        Pre-loaded dataset JSONs to read from instead of calling
-        `load_datasets` (HPC Wave-1 mode).
-
-    Returns
-    -------
-    None
-        Results are written to `jsonfile` (and to zarr/netcdf/png files on
-        disk); nothing is returned.
+        Extra arguments of the comparison (radius, qc, tbound, ...).
     """
-    from xoa.cfgm import ConfigManager
-    from armoor.io import zarrs2netcdfs
-    from armoor.misc import dict_to_list
-    from armoor.cli.io import configure_dask_scheduler
     from armoor.comp.comparison import get_comparison
-    from armoor.comp.coloc import main_coloc
-    from armoor.data.load import load_datasets, StagedDataset
+    from armoor.data.load import load_datasets
 
-    configure_dask_scheduler(kw_dask)
+    def coloc(zarr, metazones):
+        from armoor.comp.coloc import main_coloc
 
-    logger.info("Initial diagnostic:")
-    monitor_performance()
+        return main_coloc(zarr, metazones, func_comp)
 
-    start_time = time.time()
+    def output(zarr_coloc, metazones, outputs):
+        from armoor.comp.output import main_output
 
-    cfg = ConfigManager(COMP_INI).load(str(cfgfile))
+        return main_output(zarr_coloc, metazones, outputs, func_comp, **comp_args)
 
-    if not cfg:
-        raise ArmoorError("Data section empty: Check [data] in your cfgfile.")
+    def plot(zarr_outputs, metazones, outputs, kw_dask):
+        from armoor.comp.plot import main_plot
 
-    ofmt = cfg["outputs"].get("fmt")
-    jsonfile = str(jsonfile).format(**locals())
+        return main_plot(zarr_outputs, metazones, func_comp, cfg_outputs=outputs, kw_dask=kw_dask)
 
-    # --- plot-only mode: skip the full pipeline, read outputs from JSON ---
-    if plot_only is not None:
-        if input_json is None:
-            raise ArmoorError("--plot-only requires --input-json.")
-        if "png" not in ofmt:
-            logger.warning("--plot-only requested but 'png' not in outputs fmt — nothing to do.")
-            return
-        from armoor.comp.plot import main_plot as plot_comp
-
-        metas = ConfigManager(METAZONES_INI).load(str(metafile))
-        metazones = check_metazones_in(
-            metazones, metas, func_param=get_comparison(func_comp).metazone_params
-        )
-        with open(input_json) as f:
-            zarr_outputs = json.load(f)
-        if plot_only not in zarr_outputs:
-            logger.warning(f"otype '{plot_only}' not found in {input_json} — skipping.")
-            return
-        png_paths = plot_comp(
-            {plot_only: zarr_outputs[plot_only]},
-            metazones,
-            func_comp,
-            cfg_outputs=cfg["outputs"],
-            kw_dask=kw_dask,
-        )
-        if png_paths:
-            _write_json(jsonfile, png_paths)
-            logger.info(f"Find the list of generated files in: {jsonfile}")
-        elapsed = time.time() - start_time
-        logger.info(f"Execution time: {elapsed:.1f} seconds")
-        return
-
-    # --- Normal pipeline ---
-    metas = ConfigManager(METAZONES_INI).load(str(metafile))
-    metazones = check_metazones_in(
-        metazones, metas, func_param=get_comparison(func_comp).metazone_params, **comp_args
+    _run_pipeline(
+        COMP_INI,
+        cfgfile,
+        metafile,
+        metazones,
+        func_comp,
+        jsonfile,
+        request,
+        check_kwargs=dict(func_param=get_comparison(func_comp).metazone_params, **comp_args),
+        load=lambda cfg_data, mzs: load_datasets(cfg_data, mzs, func_comp),
+        coloc=coloc,
+        output=output,
+        plot=plot,
     )
-
-    if load_only is not None:
-        # Wave 0 mode: load a single dataset for all metazones.
-        dataset_cfg = {load_only: cfg["data"][load_only]}
-        logger.info(f"Wave 0: loading dataset '{load_only}' × {len(metazones)} metazone(s)")
-        ncouts = load_datasets(dataset_cfg, metazones, func_comp)
-        mz_paths = {}
-        for nc in ncouts or []:
-            if nc is None:
-                continue
-            mz_name = getattr(nc, "metazone", None) or Path(nc).parts[2]
-            mz_paths.setdefault(mz_name, []).append(str(Path(nc).resolve()))
-        _write_json(jsonfile, mz_paths)
-        return
-
-    logger.info(f"Processing {len(cfg['data'])} datasets × {len(metazones)} metazones")
-
-    if input_zarrs is not None:
-        # Wave 1 mode: read pre-loaded zarrs, skip load_datasets
-        mz_name = list(metazones.keys())[0]
-        zarr = []
-        for zarr_json in input_zarrs:
-            try:
-                with open(zarr_json) as f:
-                    paths = json.load(f)
-                # JSON round-trip strips any StagedDataset attributes -- these
-                # come back as plain strings, re-wrap them immediately so
-                # downstream code (main_coloc) has rich objects again.
-                zarr.extend(
-                    StagedDataset(p, metazone=mz_name, comp_func=func_comp, stage="load")
-                    for p in paths.get(mz_name, [])
-                )
-            except FileNotFoundError:
-                logger.warning(f"Input zarr JSON not found (skipping): {zarr_json}")
-    else:
-        zarr = load_datasets(cfg["data"], metazones, func_comp)
-
-    if ofilter:
-        zarr = [str(z) for z in zarr]
-        ncs_outputs = zarrs2netcdfs(zarr)
-        _write_json(jsonfile, ncs_outputs)
-
-    else:
-        zarr_coloc = main_coloc(zarr, metazones, func_comp)
-
-        if ocoloc:
-            zarr_coloc = dict_to_list(zarr_coloc)
-            zarr_coloc = [str(z) for z in zarr_coloc]
-            ncs_outputs = zarrs2netcdfs(zarr_coloc)
-            _write_json(jsonfile, ncs_outputs)
-
-        else:
-            from armoor.comp.output import main_output as output_comp
-
-            zarr_outputs = output_comp(
-                zarr_coloc, metazones, cfg.get("outputs"), func_comp, **comp_args
-            )
-
-            if no_plot:
-                # HPC sub-job: save nested dict {otype: {mz: [paths]}} for merge step
-                _write_json(jsonfile, zarr_outputs)
-            else:
-                png_paths = []
-                if "png" in ofmt:
-                    from armoor.comp.plot import main_plot as plot_comp
-
-                    png_paths = plot_comp(
-                        zarr_outputs,
-                        metazones,
-                        func_comp,
-                        cfg_outputs=cfg.get("outputs"),
-                        kw_dask=kw_dask,
-                    )
-
-                zarr_outputs = dict_to_list(zarr_outputs)
-                if "png" in ofmt and png_paths:
-                    _write_json(jsonfile, png_paths)
-                elif "netcdf" in ofmt:
-                    ncs_outputs = zarrs2netcdfs(zarr_outputs)
-                    _write_json(jsonfile, ncs_outputs)
-                elif "zarr" in ofmt:
-                    _write_json(jsonfile, zarr_outputs)
-
-    logger.info(f"Find the list of generated files in: {jsonfile}")
-
-    elapsed = time.time() - start_time
-    logger.info(f"Execution time: {elapsed:.1f} seconds")
-
-    logger.info("Final diagnostic:")
-    monitor_performance()
 
 
 def _dispatch_comp(func_comp, parser, kw_comp_factory):
     """Common dispatch logic for all main_comp_* entry points."""
+    from armoor.cli.io import get_stage_request
+
     _init_heavy()
     args = parser.parse_args()
     main_setup_logging(args)
@@ -810,18 +727,10 @@ def _dispatch_comp(func_comp, parser, kw_comp_factory):
         raise ArmoorError(f"File not found: {args.cfgfile}.")
 
     kw_comp = kw_comp_factory(args)
-    kw_dask = get_dask_args(args)
+    request = get_stage_request(args)
 
-    hosts_cfg = getattr(args, "hosts_cfg", None)
-    scheduler, host = _detect_scheduler(hosts_cfg)
-    if (
-        scheduler != "background"
-        and not args.filters_only
-        and not args.coloc_only
-        and not args.no_plot
-        and args.plot_only is None
-        and getattr(args, "load_only", None) is None
-    ):
+    scheduler, host = _detect_scheduler(args.hosts_cfg)
+    if scheduler != "background":
         from armoor.cli.hpc import run_hpc
         import sys
 
@@ -833,10 +742,7 @@ def _dispatch_comp(func_comp, parser, kw_comp_factory):
             args.metazones,
             func_comp,
             args.jsonfile,
-            args.filters_only,
-            args.coloc_only,
-            kw_comp,
-            kw_dask,
+            request,
             sys.argv,
             ini_schema=COMP_INI,
             stage1_label="comp",
@@ -849,15 +755,8 @@ def _dispatch_comp(func_comp, parser, kw_comp_factory):
         args.metazones,
         func_comp,
         args.jsonfile,
-        args.filters_only,
-        args.coloc_only,
-        args.no_plot,
-        args.plot_only,
-        args.input_json,
-        kw_dask,
+        request,
         comp_args=kw_comp,
-        load_only=getattr(args, "load_only", None),
-        input_zarrs=getattr(args, "input_zarrs", None),
     )
 
 
@@ -869,7 +768,6 @@ def get_parser_comp_models() -> ArgumentParser:
         formatter_class=ArmoorArgumentHelpFormatter,
     )
     add_logging_parser_arguments(parser)
-    add_dask_parser_arguments(parser)
     add_comp_parser_arguments(parser)
 
     return parser
@@ -887,7 +785,6 @@ def get_parser_comp_clim() -> ArgumentParser:
         formatter_class=ArmoorArgumentHelpFormatter,
     )
     add_logging_parser_arguments(parser)
-    add_dask_parser_arguments(parser)
     add_comp_parser_arguments(parser)
     return parser
 
@@ -904,7 +801,6 @@ def get_parser_comp_hydrosection() -> ArgumentParser:
         formatter_class=ArmoorArgumentHelpFormatter,
     )
     add_logging_parser_arguments(parser)
-    add_dask_parser_arguments(parser)
     add_comp_parser_arguments(parser)
     parser.add_argument(
         '--cgeo-ref',
@@ -937,7 +833,6 @@ def get_parser_comp_sst() -> ArgumentParser:
         formatter_class=ArmoorArgumentHelpFormatter,
     )
     add_logging_parser_arguments(parser)
-    add_dask_parser_arguments(parser)
     add_comp_parser_arguments(parser)
     parser.add_argument(
         '--qc',
@@ -963,7 +858,6 @@ def get_parser_comp_alti() -> ArgumentParser:
         formatter_class=ArmoorArgumentHelpFormatter,
     )
     add_logging_parser_arguments(parser)
-    add_dask_parser_arguments(parser)
     add_comp_parser_arguments(parser)
     return parser
 
@@ -981,7 +875,6 @@ def get_parser_comp_argo() -> ArgumentParser:
         formatter_class=ArmoorArgumentHelpFormatter,
     )
     add_logging_parser_arguments(parser)
-    add_dask_parser_arguments(parser)
     add_comp_parser_arguments(parser)
     parser.add_argument(
         'radius',
@@ -1015,7 +908,6 @@ def get_parser_comp_mooring() -> ArgumentParser:
         formatter_class=ArmoorArgumentHelpFormatter,
     )
     add_logging_parser_arguments(parser)
-    add_dask_parser_arguments(parser)
     add_comp_parser_arguments(parser)
     parser.add_argument(
         'radius',
@@ -1049,7 +941,6 @@ def get_parser_comp_drifter() -> ArgumentParser:
         formatter_class=ArmoorArgumentHelpFormatter,
     )
     add_logging_parser_arguments(parser)
-    add_dask_parser_arguments(parser)
     add_comp_parser_arguments(parser)
     parser.add_argument(
         'period',

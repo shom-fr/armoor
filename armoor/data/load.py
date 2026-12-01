@@ -2,6 +2,7 @@ import gc
 import logging
 import os
 import shutil
+import tempfile
 from pathlib import Path
 import time
 from typing import Any, Dict, Tuple
@@ -12,8 +13,10 @@ import numpy as np
 import xarray as xr
 
 import armoor  # noqa: F401 — registers all xarray accessors (ds.filters, …)
+from armoor.chunks import select_chunk_type
+from armoor.comp.comparison import get_comparison
 from armoor.io import write_dataset_to_zarr, compute_bundled_zarr_writes
-from armoor.data.datatype import get_data_type
+from armoor.data.datatype import get_data_type, get_data_type_by_name
 from armoor.data.open_decode import get_decoder, open_decode, register_cf
 
 
@@ -401,6 +404,32 @@ def save_result(dsout, mz_name, func_comp):
     return StagedDataset(str(nc), metazone=mz_name, comp_func=func_comp, stage="load")
 
 
+def _chunk_output(dsout, func_comp):
+    """Chunk a load output for the way it will be read.
+
+    Parameters
+    ----------
+    dsout : xarray.Dataset
+        Processed dataset.
+    func_comp : str or None
+        Comparison type identifier, or any other output directory.
+
+    Returns
+    -------
+    xarray.Dataset
+        The chunked dataset.
+    """
+    try:
+        comparison = get_comparison(func_comp)
+    except armoor.ArmoorError:  # armoor-data: not a comparison
+        comparison = None
+    data_type = get_data_type_by_name(dsout.attrs.get("data_type"))
+    chunk_type = select_chunk_type(comparison, data_type)
+    chunks = chunk_type.resolve(dsout)
+    logger.info(f"Output chunks ({chunk_type.name}): {chunks}")
+    return dsout.chunk(chunks)
+
+
 def process_single_task(task_data: Tuple[Any, Dict, str, Any, Any]) -> str:
     """Process a single dataset×metazone combination."""
     ds, mz_name, mz_param, dirout = task_data
@@ -413,10 +442,9 @@ def process_single_task(task_data: Tuple[Any, Dict, str, Any, Any]) -> str:
     if dsout:
         # dsout = optimize_for_low_swap(dsout)
         try:
-            tc = _compute_output_time_chunk(dsout)
-            dsout = dsout.chunk({'time': tc}) if tc else dsout.chunk('auto')
-        except Exception:
-            logger.info("No chunks")
+            dsout = _chunk_output(dsout, dirout)
+        except Exception as exc:  # noqa: BLE001 -- chunking is only an optimization
+            logger.warning(f"Output chunks of {mz_name} left unchanged: {exc}")
         ncout = save_result(dsout, mz_name, dirout)
         del dsout
         return ncout
@@ -561,6 +589,10 @@ def _get_available_ram():
 
 _SHM_DIR = Path("/dev/shm")  # nosec B108
 _SHM_MIN_FREE = 2 * 1024**3  # require at least 2 GB free in /dev/shm
+# Share of the Slurm job memory that /dev/shm staging may take: its files are
+# charged to the job cgroup, and the dask threads need the rest (~46 GB of RSS
+# for croco1 staging, 3D fields of 700x1200x80).
+_SHM_JOB_MEM_FRACTION = 0.5
 _RAM_LOAD_FRACTION = 0.50  # load into RAM if filtered data < 50 % of available RAM
 _STAGING_SPATIAL_CHUNK = 64  # rechunk non-time dims to this size before staging
 _STAGING_TIME_CHUNK = 10  # rechunk time to this size to reduce task count
@@ -599,6 +631,21 @@ _OUTPUT_COMPRESS_RATIO = 6.0  # zstd+BITSHUFFLE on ocean data: typically 5-8×
 _OUTPUT_SHM_MARGIN = 1.2  # require 20 % safety margin when staging output to /dev/shm
 
 
+def _job_memory_limit():
+    """Return the memory limit of the Slurm job in bytes, or None outside Slurm."""
+    try:
+        per_node = os.environ.get("SLURM_MEM_PER_NODE")
+        if per_node:
+            return int(per_node) * 1024**2
+        per_cpu = os.environ.get("SLURM_MEM_PER_CPU")
+        cpus = os.environ.get("SLURM_CPUS_ON_NODE")
+        if per_cpu and cpus:
+            return int(per_cpu) * int(cpus) * 1024**2
+    except ValueError:
+        pass
+    return None
+
+
 def _get_zarr_tmp_dir(needed_bytes=0):
     """Return best directory for temporary zarr files.
 
@@ -624,6 +671,17 @@ def _get_zarr_tmp_dir(needed_bytes=0):
         candidates.append(Path(tmpdir_env))
 
     for candidate in candidates:
+        if candidate == _SHM_DIR:
+            # Files in /dev/shm are charged to the job memory: past its limit,
+            # the kernel reclaims pages and the staging crawls.
+            job_mem = _job_memory_limit()
+            if job_mem and disk_bytes * 1.1 > job_mem * _SHM_JOB_MEM_FRACTION:
+                logger.info(
+                    f"{candidate} not used for zarr staging: estimated need "
+                    f"{disk_bytes / 1e9:.1f} GB compressed, more than "
+                    f"{_SHM_JOB_MEM_FRACTION:.0%} of the job memory ({job_mem / 1e9:.1f} GB)"
+                )
+                continue
         if candidate.exists():
             try:
                 free = shutil.disk_usage(candidate).free
@@ -740,6 +798,16 @@ def _apply_prefilter(ds, bounds):
         if not lat_mask.any():
             logger.warning("_apply_prefilter: no lat points inside bbox — returning full lat range")
             return ds
+        if lat.dims == lon.dims:
+            # Trajectory/profiles: lat and lon share one dimension; they are
+            # combined below in a single slice
+            if lon_vals.min() >= 0 and lon_min < 0:
+                return ds
+            both = lat_mask & (lon_vals >= lon_min) & (lon_vals <= lon_max)
+            if not both.any():
+                return ds
+            idx = np.where(both)[0]
+            return ds.isel({lat.dims[0]: slice(int(idx[0]), int(idx[-1]) + 1)})
         lat_idx = np.where(lat_mask)[0]
         lat_slice = slice(int(lat_idx[0]), int(lat_idx[-1]) + 1)
 
@@ -797,6 +865,74 @@ def _apply_prefilter(ds, bounds):
     return ds.where(mask_2d.isel({dim_y: y_slice, dim_x: x_slice}))
 
 
+def _dask_layer_names(arr):
+    """Return the names of the dask graph layers (or keys) behind `arr`."""
+    graph = arr.__dask_graph__()
+    if hasattr(graph, "layers"):
+        return set(graph.layers)
+    return {k[0] if isinstance(k, tuple) else k for k in graph}
+
+
+def _drop_unused_vars_before_staging(ds, metazones):
+    """Drop the data variables that no metazone will keep, before zarr staging.
+
+    When every metazone sets ``oceanvars``, the final output only holds those
+    variables (plus the depth/pdens/time/lon/lat coordinates, see
+    `armoor.filters.oceanvars_filter`). Staging the other variables (e.g.
+    u/v and the surface fluxes of a CROCO file for an Argo comparison) only
+    costs I/O and CPU.
+
+    The variables each requested oceanvar depends on are found by looking for
+    their dask arrays in the lazy graph of ``ds.oceanvars.sel(name)``, so
+    derived variables (e.g. pres from depth) keep their inputs. Variables used
+    by the quality and data_selection filters, and data variables not backed
+    by dask (their use cannot be detected), are always kept. Coordinates are
+    never dropped. If anything cannot be resolved, `ds` is returned unchanged.
+    """
+    vnames = set()
+    keep = set()
+    for mz_param in metazones.values():
+        if not mz_param.get("oceanvars"):
+            logger.info("Staging: metazone(s) without oceanvars, keeping all vars")
+            return ds
+        vnames.update(mz_param["oceanvars"])
+        if "qc" in mz_param:
+            keep.add(mz_param["qc"][0])
+
+    dask_vars = {}
+    for var in ds.data_vars:
+        data = ds[var].data
+        if isinstance(data, da.Array):
+            dask_vars[var] = data.name
+        else:
+            keep.add(var)
+
+    for vname in sorted(vnames):
+        try:
+            selected = ds.oceanvars.sel(vname)
+        except Exception as exc:  # noqa: BLE001 -- fall back to staging everything
+            logger.info(f"Staging: cannot resolve oceanvar {vname!r} ({exc}), keeping all vars")
+            return ds
+        if selected is None:
+            return ds  # the per-metazone oceanvars filter will raise the error
+        if vname in ds.data_vars:
+            keep.add(vname)
+        if not isinstance(selected.data, da.Array):
+            return ds
+        layers = _dask_layer_names(selected.data)
+        keep.update(var for var, name in dask_vars.items() if name in layers)
+
+    to_drop = [var for var in ds.data_vars if var not in keep]
+    if to_drop:
+        logger.info(
+            f"Staging: dropping {len(to_drop)} unused variable(s) {sorted(to_drop)} "
+            f"({sum(ds[v].nbytes for v in to_drop) / 1e9:.1f} GB), "
+            f"keeping {sorted(keep & set(ds.data_vars))}"
+        )
+        ds = ds.drop_vars(to_drop)
+    return ds
+
+
 def _process_large_dataset_pipelined(dss, data_key, metazones, dirout):
     """Stage union-prefiltered datasets to one temporary zarr per source, then process.
 
@@ -818,21 +954,19 @@ def _process_large_dataset_pipelined(dss, data_key, metazones, dirout):
     # tens of thousands of dask tasks; merging non-time dims to
     # _STAGING_SPATIAL_CHUNK reduces task count by ~100×.
     #
-    # Use the output time_chunk (Blosc 2 GB per-variable limit) rather than
-    # _STAGING_TIME_CHUNK=10.  This means Phase 2 inherits the right chunk size
-    # directly from the staging zarr and never needs to rechunk, eliminating
-    # the main source of excess tasks in Phase 2 (~4× task reduction).
+    # The staging time chunk stays short, as the sources often have one time
+    # step per chunk: long ones would hold most of a variable in memory. Phase 2
+    # rechunks for the final store, see _chunk_output.
     dss_rechunked = []
     for ds in dss:
+        ds = _drop_unused_vars_before_staging(ds, metazones)
         non_time_dims = [d for d in ds.dims if d != 'time']
-        rechunk_spec = {d: _STAGING_SPATIAL_CHUNK for d in non_time_dims}
+        # Never split the vertical: columns are always processed as a whole.
+        rechunk_spec = {d: -1 if d == 'z' else _STAGING_SPATIAL_CHUNK for d in non_time_dims}
         if 'time' in ds.dims:
-            # _compute_output_time_chunk on the full union-prefiltered domain gives
-            # a conservative lower bound: every per-metazone subset has a smaller
-            # or equal bytes/tstep → its optimal tc is >= this value → no rechunk needed.
             staging_tc = _compute_output_time_chunk(ds) or _STAGING_TIME_CHUNK
             rechunk_spec['time'] = staging_tc
-            logger.info(f"Staging time_chunk={staging_tc} (output-aligned, avoids Phase 2 rechunk)")
+            logger.info(f"Staging time_chunk={staging_tc}")
         if rechunk_spec and any(isinstance(v.data, da.Array) for v in ds.variables.values()):
             ds = ds.chunk(rechunk_spec)
         dss_rechunked.append(ds)
@@ -840,7 +974,18 @@ def _process_large_dataset_pipelined(dss, data_key, metazones, dirout):
 
     # ONE staging zarr per source dataset (not one per metazone).
     total_nbytes = sum(ds.nbytes for ds in dss_rechunked)
-    zarr_dir = _get_zarr_tmp_dir(needed_bytes=total_nbytes)
+    # Unique private directory: /dev/shm is shared by all the jobs and users of
+    # the node, so a fixed name can collide with a concurrent run, or with
+    # leftovers of another user that cannot be removed (sticky bit).
+    # The Slurm job id in the name lets the job script remove it if the job is
+    # killed (see armoor.cli.hpc._write_script).
+    job_id = os.environ.get("SLURM_JOB_ID", "nojob")
+    zarr_dir = Path(
+        tempfile.mkdtemp(
+            prefix=f"armoor_{job_id}_{data_key}_",
+            dir=_get_zarr_tmp_dir(needed_bytes=total_nbytes),
+        )
+    )
 
     zfiles = []
     ncs = []
@@ -900,9 +1045,7 @@ def _process_large_dataset_pipelined(dss, data_key, metazones, dirout):
         ncs = nc_paths_p2
 
     finally:
-        for zfile in zfiles:
-            if zfile.exists():
-                shutil.rmtree(zfile)
+        shutil.rmtree(zarr_dir, ignore_errors=True)
 
     return ncs
 

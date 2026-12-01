@@ -23,6 +23,7 @@ def comp_argo_run(tmp_path_factory):
     """Run the real comp_argo load->coloc->output pipeline once (both real
     argo platforms, 1902796 and 2901943) and return the path to the
     produced "timeseries" output root (one zarr per vlevel)."""
+    from armoor.cli.io import StageRequest
     from armoor.cli.main import main_comp, _init_heavy
     _init_heavy()
 
@@ -70,12 +71,7 @@ def comp_argo_run(tmp_path_factory):
             metazones=["argozone"],
             func_comp="comp_argo",
             jsonfile=tmp_path / "out.json",
-            ofilter=False,
-            ocoloc=False,
-            no_plot=True,
-            plot_only=None,
-            input_json=None,
-            kw_dask=(1, None, None),
+            request=StageRequest(("load", "coloc", "output"), nworkers=1),
             comp_args={"radius": 20.0, "qc": None, "tbound": None},
         )
         output_root = tmp_path / "comp_argo" / "output" / "argozone" / "argoprofiles" / "timeseries"

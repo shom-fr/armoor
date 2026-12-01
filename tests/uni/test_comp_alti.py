@@ -76,6 +76,7 @@ def synth_model_file(tmp_path_factory):
 def comp_alti_run(tmp_path_factory, synth_model_file):
     """Run the real comp_alti load->coloc->output pipeline once (daily
     trange) and return the ``comp_alti`` working directory."""
+    from armoor.cli.io import StageRequest
     from armoor.cli.main import _init_heavy, main_comp
 
     _init_heavy()
@@ -124,12 +125,7 @@ def comp_alti_run(tmp_path_factory, synth_model_file):
             metazones=[ZONE],
             func_comp="comp_alti",
             jsonfile=tmp_path / "out.json",
-            ofilter=False,
-            ocoloc=False,
-            no_plot=True,
-            plot_only=None,
-            input_json=None,
-            kw_dask=(1, None, None),
+            request=StageRequest(("load", "coloc", "output"), nworkers=1),
             comp_args={"tbound": None},
         )
     finally:

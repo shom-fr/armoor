@@ -25,6 +25,7 @@ def comp_mooring_run(tmp_path_factory):
     """Run the real comp_mooring load->coloc->output pipeline once (both
     real mooring stations, 6200029 and 6200163 -- each gets its own
     ref_name output directory) and return the output root."""
+    from armoor.cli.io import StageRequest
     from armoor.cli.main import main_comp, _init_heavy
     _init_heavy()
 
@@ -69,12 +70,7 @@ def comp_mooring_run(tmp_path_factory):
             metazones=["moorzone"],
             func_comp="comp_mooring",
             jsonfile=tmp_path / "out.json",
-            ofilter=False,
-            ocoloc=False,
-            no_plot=True,
-            plot_only=None,
-            input_json=None,
-            kw_dask=(1, None, None),
+            request=StageRequest(("load", "coloc", "output"), nworkers=1),
             comp_args={"radius": 20.0, "qc": None, "tbound": None},
         )
         output_root = tmp_path / "comp_mooring" / "output" / "moorzone"

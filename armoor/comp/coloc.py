@@ -1,5 +1,6 @@
 import gc
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Tuple
 
@@ -29,6 +30,12 @@ from armoor.data.datatype import get_data_type_by_name
 from armoor.data.load import StagedDataset
 
 logger = logging.getLogger(__name__)
+
+# Number of colocation files written at the same time. The colocated data is
+# already computed when saved: writing a pair of small zarr stores is bound by
+# the latency of the file system, and 8 threads write them several times
+# faster than one on the Lustre scratch of belenos (see armoor.comp.output).
+MAX_CONCURRENT_WRITES = 8
 
 
 class AbstractColocation(SubclassingMethodRegistry):
@@ -347,6 +354,7 @@ class HorizontalColocation(AbstractColocation):
 
         coords = [coord for coord in mask.coords]
         mask = mask.drop_vars(coords)
+        self.dsprod, mask = _pack_members(self.dsprod, mask)
         self.dsprod = self.dsprod.where(mask)
         self.dsprod = self.dsprod.set_coords(["lon", "lat"])
 
@@ -480,6 +488,59 @@ class VerticalColocation(AbstractColocation):
                 "Use 'reference' or 'product' to specify the vertical reference for ranging then."
             )
         return self.dsref, self.dsprod
+
+
+def _pack_members(ds, mask):
+    """Gather, at each time, the members selected by `mask` in the first slots.
+
+    The product of a radius colocation holds the union of the points matched
+    at any time: for a moving reference (e.g. Argo) almost all of it is masked
+    at a given time. Here "member" becomes a rank among the points matched at
+    that time, so its size is the largest number of points matched at once.
+    The order of the points is kept, and unused slots point to a real member
+    (finite depth, needed by the vertical interpolation), to be masked.
+
+    Nothing is done if the size of "member" would not decrease (e.g. a fixed
+    reference).
+
+    Parameters
+    ----------
+    ds : xarray.Dataset
+        Product with "time" and "member" dimensions.
+    mask : xarray.DataArray
+        Selected points (time, member), without coordinates.
+
+    Returns
+    -------
+    xarray.Dataset, xarray.DataArray
+        Packed product and mask.
+    """
+    sel = mask.transpose("time", "member").values
+    counts = sel.sum(axis=1)
+    nslot = max(int(counts.max()), 1)
+    if nslot >= sel.shape[1]:
+        return ds, mask
+    # Stable sort: selected members first, in their original order
+    index = np.argsort(~sel, axis=1, kind="stable")[:, :nslot]
+    index = xr.DataArray(index, dims=("time", "member"))
+    time_index = xr.DataArray(np.arange(sel.shape[0]), dims="time")
+    ds = ds.drop_vars([c for c in ds.coords if c == "member"])
+    out = {}
+    for name, var in ds.variables.items():
+        if "member" not in var.dims:
+            continue
+        indexers = {"member": index}
+        if "time" in var.dims:
+            indexers["time"] = time_index
+        dims = (["time"] if "time" not in var.dims else []) + list(var.dims)
+        new = var.isel({k: v.variable for k, v in indexers.items()}).transpose(*dims)
+        out[name] = new
+    coords = {n for n in out if n in ds.coords}
+    packed = ds.drop_vars(list(out)).assign({n: v for n, v in out.items()})
+    packed = packed.set_coords(list(coords))
+    packed_mask = xr.DataArray(np.arange(nslot)[None, :] < counts[:, None], dims=("time", "member"))
+    logger.info(f"Packed members: {sel.shape[1]} -> {nslot}")
+    return packed, packed_mask
 
 
 def validate_and_get_params(metazones, comp_func):
@@ -930,28 +991,118 @@ def _save_colocation_results(dssref, dssprod, staged):
         List of output file paths.
     """
     logger.info("Save coloc data in zarr")
-    paths = []
+    futures = []
 
-    for ids in range(len(dssref)):
-        dsref = dssref[ids]
-        dsprod = dssprod[ids]
+    # Pairs written several at once; paths returned in the order of the pairs.
+    # Two pairs with the same file name would write the same store at once:
+    # these are written one after the other, the last one wins as before.
+    suffixes = [(ds.attrs["data_name"], ds.range.suffix) for ds in dssref]
+    nthreads = MAX_CONCURRENT_WRITES if len(set(suffixes)) == len(suffixes) else 1
+    with ThreadPoolExecutor(nthreads) as pool:
+        for dsref, dsprod in zip(dssref, dssprod):
+            dirout = staged.output_dir(
+                "coloc",
+                ref_name=dsref.attrs["data_name"],
+                prod_name=dsprod.attrs["data_name"],
+            )
+            dirout.mkdir(parents=True, exist_ok=True)
+            futures.append(pool.submit(save_datasets, dsref, dsprod, dirout, staged=staged))
 
-        dirout = staged.output_dir(
-            "coloc",
-            ref_name=dsref.attrs["data_name"],
-            prod_name=dsprod.attrs["data_name"],
-        )
-        dirout.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for future in futures:
+            paths.extend(future.result())
 
-        ncout_ref, ncout_prod = save_datasets(dsref, dsprod, dirout, staged=staged)
-
-        paths.append(ncout_ref)
-        paths.append(ncout_prod)
-
+    for dsref, dsprod in zip(dssref, dssprod):
         dsref.close()
         dsprod.close()
 
     return paths
+
+
+def _can_precompact_members(dsref, dsprod, params):
+    """Tell whether product grid points can be pre-selected before time colocation.
+
+    Pre-selection is exactly equivalent to what
+    `HorizontalColocation._handle_time_dependent` does later (it drops every
+    member never within the radius of any reference position), provided
+    that:
+
+    - the horizontal colocation is ``radius`` with a time-dependent
+      reference position (e.g. Argo profiles);
+    - the time colocation does not modify the reference positions, i.e. it
+      is absent or interpolates the product onto the reference times
+      (``trange_seq`` with ``tref="reference"``);
+    - the product has a horizontal grid that is not stacked yet.
+
+    Parameters
+    ----------
+    dsref: xr.Dataset
+        Prepared reference dataset.
+    dsprod: xr.Dataset
+        Lazily opened product dataset.
+    params: dict
+        Colocation parameters.
+
+    Returns
+    -------
+    bool
+    """
+    horizontal = params.get("horizontal")
+    if not horizontal or horizontal[0] != "radius":
+        return False
+    if "lon" not in dsref or "time" not in dsref["lon"].dims:
+        return False
+    if "lon" not in dsprod.coords or "lat" not in dsprod.coords or "member" in dsprod.dims:
+        return False
+    time = params.get("time")
+    if time:
+        method = time[0]
+        args = time[1] if len(time) > 1 else {}
+        if method != "trange_seq" or not isinstance(args, dict):
+            return False
+        if args.get("tref") != "reference":
+            return False
+    return True
+
+
+def _precompact_members(dsref, dsprod, radius):
+    """Keep only the product grid points within `radius` of any reference position.
+
+    This is done on the lazy product, before it is loaded and interpolated
+    in time, so that memory scales with the number of colocated points
+    instead of the full grid size.
+
+    Parameters
+    ----------
+    dsref: xr.Dataset
+        Reference dataset with time-dependent ``lon``/``lat``.
+    dsprod: xr.Dataset
+        Lazy product dataset with an unstacked horizontal grid.
+    radius: float
+        Colocation radius in km.
+
+    Returns
+    -------
+    xr.Dataset
+        Product stacked along ``member`` and reduced to the kept points.
+        If no point is within the radius, the stacked product is returned
+        untouched so that the regular horizontal colocation handles it.
+    """
+    dsprod = xcoords.geo_stack(dsprod, "member")
+    geo = xr.Dataset(
+        coords={
+            "lon": dsprod["lon"].reset_coords(drop=True).load(),
+            "lat": dsprod["lat"].reset_coords(drop=True).load(),
+        }
+    )
+    dist = xgeo.get_distances(geo, dsref)
+    keep = (dist < radius * 1e3).any(dim="npts1")
+    idx = np.where(keep.values)[0]
+    n_before = dsprod.sizes["member"]
+    if idx.size == 0 or idx.size == n_before:
+        return dsprod
+    logger.info(f"Pre-compacted members before time colocation: {n_before} -> {idx.size}")
+    return dsprod.isel(member=idx)
 
 
 def _process_single_product(dsrefin, ncin, params, tbound, staged, mparams=None):
@@ -984,6 +1135,9 @@ def _process_single_product(dsrefin, ncin, params, tbound, staged, mparams=None)
     dsprodin = xr.open_dataset(ncin, chunks={})
     if "depth" in dsprodin and "depth" not in dsprodin.coords:
         dsprodin = dsprodin.set_coords("depth")
+    if _can_precompact_members(dsrefin, dsprodin, params):
+        # Still lazy here: only the kept grid points will be loaded below.
+        dsprodin = _precompact_members(dsrefin, dsprodin, params["horizontal"][1])
     dsprodin = _prepare_dataset(dsprodin, comp_func, is_reference=False)
     logger.info(dsprodin.sizes)
 
@@ -1021,6 +1175,13 @@ def _process_single_product(dsrefin, ncin, params, tbound, staged, mparams=None)
             dsref = dsref.set_coords(vcoord)
         if vcoord in dsprod.data_vars:
             dsprod = dsprod.set_coords(vcoord)
+
+    # The vertical colocation (vinterp) and the derived variables (e.g. mld)
+    # are still lazy here, in a single dask chunk along time. Each time/vertical
+    # range saved below slices that graph, so dask would recompute the whole
+    # chunk once per saved file (~50 times for 15-day ranges over a year).
+    # Compute it once instead; a no-op for already-loaded datasets.
+    dsref, dsprod = dask.persist(dsref, dsprod)
 
     if comp_func == "comp_drifter" and not params.get("horizontal"):
         # No horizontal colocation step is configured for this comp func

@@ -6,6 +6,7 @@ open_decode_* functions with sample data files stored in the library's
 test data directory.
 """
 
+import dask.array as da
 import pytest
 import xarray as xr
 import numpy as np
@@ -21,6 +22,8 @@ from armoor.data.open_decode import (
     open_decode_arpege_insta,
     open_decode_sst_satellite,
     open_decode_alti_satellite,
+    _broadcast_depth_lazily,
+    _combine_model_files,
     open_decode_cmems_model,
     open_decode_hycom,
     open_decode_woa18,
@@ -319,6 +322,57 @@ class TestOpenDecodeCmemsModel:
             assert 'depth' in result.coords
             assert len(result.depth.dims) == 4
 
+    def test_combine_does_not_read_the_data(self):
+        """Files split by variable and by time are combined lazily."""
+        def forbidden(*args, **kwargs):
+            raise AssertionError("data has been computed")
+
+        def make(name, start):
+            data = da.map_blocks(forbidden, chunks=((1, 1), (3,), (4,), (5,)), dtype="f4",
+                                 meta=np.empty((0,) * 4, "f4"))
+            lat, lon = np.meshgrid(np.arange(4.0), np.arange(5.0), indexing="ij")
+            return xr.Dataset(
+                {name: (("time", "z", "y", "x"), data)},
+                coords={
+                    "time": np.datetime64(start, "ns") + np.arange(2) * np.timedelta64(1, "D"),
+                    "depth": ("z", np.array([0.0, 10.0, 50.0])),
+                    "lon": (("y", "x"), lon),
+                    "lat": (("y", "x"), lat),
+                },
+            )
+
+        # unsorted, "sal" missing over the second period
+        ds = _combine_model_files(
+            [make("ptemp", "2024-01-03"), make("ptemp", "2024-01-01"), make("sal", "2024-01-01")]
+        )
+        ds = _broadcast_depth_lazily(ds)
+        assert dict(ds.sizes) == {"time": 4, "z": 3, "y": 4, "x": 5}
+        assert ds.get_index("time").is_monotonic_increasing
+        assert ds["depth"].dims == ds["ptemp"].dims
+        assert isinstance(ds["depth"].data, da.Array)
+        np.testing.assert_array_equal(ds["depth"][2, :, 1, 1], [0, 10, 50])
+        assert ds["sal"].sizes["time"] == 4
+
+    def test_combine_values_and_duplicates(self):
+        """Values follow their date, the first one wins when duplicated."""
+        def make(days, offset):
+            return xr.Dataset(
+                {"ssh": (("time", "x"), da.from_array(np.add.outer(np.array(days) + offset, [0.0, 0.5])))},
+                coords={"time": np.datetime64("2024-01-01", "ns") + np.array(days) * np.timedelta64(1, "D")},
+            )
+
+        ds = _combine_model_files([make([1, 2], 100), make([0, 1], 0)])
+        np.testing.assert_array_equal(ds["ssh"][:, 0], [0, 1, 102])
+
+    def test_combine_rejects_different_grids(self):
+        """Files on different grids must not be silently merged."""
+        def make(shift):
+            return xr.Dataset(coords={"lon": (("y", "x"), np.ones((2, 2)) * shift)})
+
+        with pytest.raises(ArmoorError, match="same grid"):
+            _combine_model_files([make(0.0), make(1.0)])
+
+
 
 # ============================================================================
 # Test open_decode_hycom
@@ -360,6 +414,27 @@ class TestOpenDecodeHycom:
         assert result['u'].dims == result['ptemp'].dims
         assert 'z' in result['u'].dims
     
+    def test_open_decode_hycom_reads_whole_time_steps(self, setup_test_data):
+        """Each chunk holds one whole time step: one large netCDF read per task."""
+        result = open_decode_hycom(get_paths(str(setup_test_data['hycom'])))
+        for name in ('ptemp', 'u'):
+            da = result[name]
+            for dim, dim_chunks in zip(da.dims, da.chunks):
+                expected = 1 if dim == 'time' else da.sizes[dim]
+                assert set(dim_chunks) == {expected}, (name, dim, dim_chunks)
+
+    def test_open_decode_hycom_velocity_shift_ignores_chunks(self, setup_test_data, monkeypatch):
+        """Regression: u/v used to be shifted block by block, wrong along the
+        borders of the chunks (e.g. column 1023 of a 1080 wide grid)."""
+        import armoor.data.open_decode as od
+
+        paths = get_paths(str(setup_test_data['hycom']))
+        whole = open_decode_hycom(paths)
+        monkeypatch.setattr(od, "read_chunks", lambda path: {"time": 1, "X": 3, "Y": 2})
+        split = open_decode_hycom(paths)
+        for name in ('u', 'v'):
+            np.testing.assert_allclose(split[name].values, whole[name].values, equal_nan=True)
+
     def test_open_decode_hycom_duplicate_times(self, setup_test_data):
         """
         Test removal of duplicate times in open_decode_hycom.
@@ -708,6 +783,15 @@ class TestOpenDecodeCroco:
         assert set(('y', 'x')).issubset(result.lon.dims)
         assert set(('y', 'x')).issubset(result.lat.dims)
         
+    def test_open_decode_croco_reads_whole_time_steps(self, setup_test_data):
+        """Each chunk holds one whole time step: one large netCDF read per task."""
+        result = open_decode_croco([setup_test_data['croco']])
+        for name in ('ptemp', 'sal', 'depth'):
+            da = result[name]
+            for dim, dim_chunks in zip(da.dims, da.chunks):
+                expected = 1 if dim == 'time' else da.sizes[dim]
+                assert set(dim_chunks) == {expected}, (name, dim, dim_chunks)
+
     def test_open_decode_croco_v1(self, setup_test_data):
         """
         Test basic functionality of open_decode_croco.
@@ -749,6 +833,8 @@ class TestOpenDecodeCroco:
         assert 'z' in result.dims
         assert 'depth' in result.coords
         assert set(('time', 'z', 'y', 'x')).issubset(result.depth.dims)
+        # float32 halves the size of the largest variable (see _finalize_croco)
+        assert result.depth.dtype == np.float32
     
     def test_open_decode_croco_velocity_stagger(self, setup_test_data):
         """
@@ -1159,3 +1245,41 @@ class TestDecoderFixedLevels:
     def test_fixed_level_formats(self, fmt):
         from armoor.data.open_decode import get_decoder
         assert get_decoder(fmt).fixed_levels is True
+
+
+class TestPreferAdjusted:
+    """Argo X_ADJUSTED values win over the raw X, point by point."""
+
+    @staticmethod
+    def _raw():
+        nan = np.nan
+        return xr.Dataset(
+            {
+                "TEMP": (("TIME", "DEPTH"), np.array([[10.0, 11.0], [12.0, 13.0]], "f4")),
+                "TEMP_ADJUSTED": (("TIME", "DEPTH"), np.array([[10.5, nan], [nan, nan]], "f4")),
+                "TEMP_QC": (("TIME", "DEPTH"), np.array([[1.0, 1.0], [1.0, 1.0]], "f4")),
+                "TEMP_ADJUSTED_QC": (("TIME", "DEPTH"), np.array([[2.0, nan], [nan, nan]], "f4")),
+                "PSAL_ADJUSTED": (("TIME", "DEPTH"), np.array([[35.0, 35.1], [35.2, 35.3]], "f4")),
+            },
+            coords={
+                "PRES": (("TIME", "DEPTH"), np.array([[5.0, 50.0], [5.0, 50.0]], "f4"),
+                         {"units": "decibar"}),
+                "PRES_ADJUSTED": (("TIME", "DEPTH"), np.array([[5.5, 50.5], [nan, nan]], "f4")),
+            },
+        )
+
+    def test_merges_adjusted_then_raw(self):
+        from armoor.data.open_decode import _prefer_adjusted
+
+        out = _prefer_adjusted(self._raw())
+        np.testing.assert_array_equal(out["TEMP"], [[10.5, 11.0], [12.0, 13.0]])
+        np.testing.assert_array_equal(out["TEMP_QC"], [[2.0, 1.0], [1.0, 1.0]])
+        np.testing.assert_array_equal(out["PRES"], [[5.5, 50.5], [5.0, 50.0]])
+        assert "PRES" in out.coords and out["PRES"].attrs == {"units": "decibar"}
+        assert not [name for name in out.variables if "ADJUSTED" in name]
+
+    def test_adjusted_only_is_renamed(self):
+        from armoor.data.open_decode import _prefer_adjusted
+
+        out = _prefer_adjusted(self._raw())
+        np.testing.assert_array_equal(out["PSAL"], self._raw()["PSAL_ADJUSTED"])

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import List
 
 import time
+import dask.array as dsa
 import gsw
 import numpy as np
 import pandas as pd
@@ -23,6 +24,7 @@ import xoa.geo as xgeo
 import xoa.sigma as xsigma
 from xoa.grid import dz2depth, shift
 
+from armoor.chunks import read_chunks
 from armoor import ROOTDIR, ArmoorError
 
 logger = logging.getLogger(__name__)
@@ -1027,6 +1029,125 @@ def open_decode_alti_satellite(path_files, fmt):
     return ds
 
 
+def _combine_model_files(dss):
+    """Combine decoded model files without reading their data.
+
+    The files may be split along time, by variable, or both. Each variable is
+    concatenated along time, then the variables are merged. Unlike
+    ``xr.merge(dss, compat="no_conflicts")``, files are neither reindexed on
+    the full time axis nor compared value by value: that loads the whole
+    dataset in memory.
+
+    Parameters
+    ----------
+    dss : list of xarray.Dataset
+        Datasets sharing the same horizontal grid.
+
+    Returns
+    -------
+    xarray.Dataset
+        Combined dataset. If a variable is given several times at the same
+        date, only the first occurrence is kept.
+
+    Raises
+    ------
+    ArmoorError
+        If the files are not all on the same horizontal grid.
+    """
+
+    def grid_edges(da2d):
+        """Return the border values, enough to identify a grid at low cost."""
+        a = np.atleast_2d(da2d.values)
+        return np.concatenate([a[0], a[-1], a[:, 0], a[:, -1]])
+
+    for ds in dss[1:]:
+        for name in ("lon", "lat"):
+            if name not in ds.coords or name not in dss[0].coords:
+                continue
+            a, b = dss[0][name], ds[name]
+            if a.shape != b.shape or not np.allclose(
+                grid_edges(a), grid_edges(b), atol=1e-4, rtol=0, equal_nan=True
+            ):
+                raise ArmoorError(f"Model files are not on the same grid: {name} differs")
+
+    pieces = {}
+    static_coords = {}
+    for ds in dss:
+        if "time" in ds.coords and ds["time"].ndim == 0 and "bathy" not in ds:
+            ds = ds.expand_dims("time")
+        timed_coords = [
+            name for name in ds.coords if "time" in ds[name].dims and name not in ds.dims
+        ]
+        for name in ds.coords:
+            if "time" not in ds[name].dims:
+                static_coords.setdefault(name, ds[name].variable)
+        for name in [*ds.data_vars, *timed_coords]:
+            # Only the index coordinates are kept, the others are set back below
+            piece = ds[name].reset_coords(drop=True).to_dataset(name=name)
+            pieces.setdefault(name, []).append(piece)
+
+    coord_names = {name for ds in dss for name in ds.coords}
+    combined = []
+    for name, parts in pieces.items():
+        # A size-0 time axis brings nothing, and has no first date to sort on
+        timed = [part for part in parts if part.sizes.get("time", 0)]
+        if not timed:
+            combined.append(parts[0])
+            continue
+        timed.sort(key=lambda part: part["time"].values[0])
+        ds = timed[0]
+        if len(timed) > 1:
+            ds = xr.concat(
+                timed,
+                dim="time",
+                data_vars="minimal",
+                coords="minimal",
+                compat="override",
+                join="exact",
+                combine_attrs="override",
+            )
+        index = ds.get_index("time")
+        duplicated = index.duplicated()
+        if duplicated.any():
+            logger.warning(
+                f"{name}: {int(duplicated.sum())} duplicated date(s) in the model files, "
+                "keeping the first occurrence"
+            )
+            ds = ds.isel(time=np.flatnonzero(~duplicated))
+        if not ds.get_index("time").is_monotonic_increasing:
+            ds = ds.sortby("time")
+        combined.append(ds)
+
+    ds = xr.merge(combined, join="outer", compat="override", combine_attrs="override")
+    ds = ds.assign_coords(static_coords)
+    ds = ds.set_coords([name for name in coord_names if name in ds.data_vars])
+    ds.attrs = dict(dss[0].attrs)
+    return ds
+
+
+def _broadcast_depth_lazily(ds):
+    """Broadcast a 1D depth coordinate to 4D as a dask array.
+
+    The chunks are those of the first 4D variable. A numpy broadcast would be
+    materialized by the first operation that copies or hashes it (about 650 GB
+    for one year of daily global 1/12 degree data).
+    """
+    if "depth" not in ds.coords or ds["depth"].ndim != 1:
+        return ds
+    zdim = ds["depth"].dims[0]
+    refs = [var for var in ds.data_vars.values() if var.ndim == 4 and zdim in var.dims]
+    if not refs:
+        return ds
+    ref = refs[0]
+    if ref.chunks is None:
+        return ds.assign_coords(depth=ds["depth"].broadcast_like(ref))
+    iz = ref.dims.index(zdim)
+    depth = dsa.from_array(ds["depth"].values, chunks=(ref.chunks[iz],))
+    depth = depth.reshape([-1 if i == iz else 1 for i in range(ref.ndim)])
+    depth = dsa.broadcast_to(depth, ref.shape, chunks=ref.chunks)
+    return ds.assign_coords(depth=(ref.dims, depth, ds["depth"].attrs))
+
+
 def open_decode_cmems_model(path_files):
     """
     Open CMEMS netcdf file(s) and store it into a ready-to-use dataset.
@@ -1043,7 +1164,7 @@ def open_decode_cmems_model(path_files):
     """
 
     def preprocess_cmems_model(ds):
-        """Decode CF specs, rename dims to x/y/z and broadcast lon/lat/depth."""
+        """Decode CF specs, rename dims to x/y/z and broadcast lon/lat."""
         ds = cfspecs.decode(ds)
         if "bathy" in ds.data_vars:
             ds = ds[["bathy"]]
@@ -1056,10 +1177,6 @@ def open_decode_cmems_model(path_files):
             ds["lon"] = lon
             ds["lat"] = lat
             ds = ds.set_coords(["lon", "lat"])
-        if "depth" in ds.coords and len(ds.depth.dims) == 1:
-            ref_vars = [v for v in ds.data_vars if len(ds[v].dims) == 4]
-            if ref_vars:
-                ds = ds.assign_coords(depth=ds["depth"].broadcast_like(ds[ref_vars[0]]))
         return ds
 
     # Open
@@ -1093,10 +1210,12 @@ def open_decode_cmems_model(path_files):
     if n_files == 1:
         ds = _processed[0]
     else:
-        ds = xr.merge(_processed, compat="no_conflicts")
+        ds = _combine_model_files(_processed)
     if "depth" in ds.data_vars:
         ds = ds.set_coords("depth")
-    return ds
+    # Only once the files are combined: done per file, the 4D depth would be
+    # held in memory as soon as the time axes have to be aligned.
+    return _broadcast_depth_lazily(ds)
 
 
 def open_decode_hycom(path_files):  # , chunk_size_time=1, chunk_size_xy=200):
@@ -1137,11 +1256,11 @@ def open_decode_hycom(path_files):  # , chunk_size_time=1, chunk_size_xy=200):
         return ds
 
     def shift_u_block(d):
-        """Shift a HYCOM "u" block from its staggered grid onto the T-grid."""
+        """Shift HYCOM "u" from its staggered grid onto the T-grid."""
         return shift(d["u"], {"x": "right"}).xoa.reloc(u=False)
 
     def shift_v_block(d):
-        """Shift a HYCOM "v" block from its staggered grid onto the T-grid."""
+        """Shift HYCOM "v" from its staggered grid onto the T-grid."""
         return shift(d["v"], {"y": "top"}).xoa.reloc(v=False)
 
     sorted_paths = sorted(map(str, path_files))
@@ -1174,9 +1293,20 @@ def open_decode_hycom(path_files):  # , chunk_size_time=1, chunk_size_xy=200):
             pass
         return None
 
+    # Large chunks computed from the stored ones, see armoor.chunks.read_chunks.
+    # The files usually hold one variable each, all on the same grid: the first
+    # file with time dependent variables is enough.
+    chunks = {}
+    for path in sorted_paths:
+        chunks = read_chunks(path)
+        if chunks:
+            break
+    chunks = {"Y": -1, "X": -1, "lev": -1, **chunks}
+    logger.info(f"Read chunks: {chunks}")
+
     _open_kw = dict(
         engine="netcdf4",
-        chunks={"time": 30, "Y": 1024, "X": 1024, "lev": 100},
+        chunks=chunks,
         cache=False,
         decode_times=True,
         decode_coords=True,
@@ -1251,11 +1381,13 @@ def open_decode_hycom(path_files):  # , chunk_size_time=1, chunk_size_xy=200):
     else:
         bathy = None
 
+    # Not block by block (map_blocks): the points along the chunk borders need
+    # their neighbours of the next chunk.
     if "u" in ds:
-        ds["u"] = ds.map_blocks(shift_u_block, template=ds["u"])
+        ds["u"] = shift_u_block(ds)
     if "v" in ds:
-        ds["v"] = ds.map_blocks(shift_v_block, template=ds["v"])
-    logger.info(f"  [timing] map_blocks u/v: {time.perf_counter() - _t:.1f}s")
+        ds["v"] = shift_v_block(ds)
+    logger.info(f"  [timing] u/v shift:      {time.perf_counter() - _t:.1f}s")
     _t = time.perf_counter()
 
     if bathy is not None:
@@ -1281,7 +1413,7 @@ def open_decode_hycom(path_files):  # , chunk_size_time=1, chunk_size_xy=200):
     for dim, dim_chunks in zip(good_var.dims, good_var.chunks):
         dim_size = good_var.sizes[dim]
         if dim == "time":
-            chunk_dict[dim] = dim_chunks[0]  # keep 1 time step per chunk
+            chunk_dict[dim] = dim_chunks[0]  # keep the read time chunk
         else:
             # Keep the large chunks set at open time; fall back to native if
             # they are somehow still small (unknown dim name was ignored).
@@ -1310,6 +1442,8 @@ def open_decode_sloop(path_files):
     n_files = len(sorted_paths)
     open_kw = dict(
         engine="netcdf4",
+        chunks={"time": 30},
+        cache=False,
         decode_times=True,
         decode_coords=True,
         decode_cf=True,
@@ -1325,14 +1459,9 @@ def open_decode_sloop(path_files):
             ds = ds.swap_dims({"X": "x"})
         if "depth" in ds.dims:
             ds = ds.swap_dims({"depth": "z"})
-        if "depth" in ds.coords and len(ds.depth.dims) == 1:
-            ref_vars = [v for v in ds.data_vars if len(ds[v].dims) == 4]
-            if ref_vars:
-                ds = ds.assign_coords(depth=ds["depth"].broadcast_like(ds[ref_vars[0]]))
         _processed.append(ds)
-    if n_files == 1:
-        return _processed[0]
-    return xr.merge(_processed)
+    ds = _processed[0] if n_files == 1 else _combine_model_files(_processed)
+    return _broadcast_depth_lazily(ds)
 
 
 def open_decode_woa18(path_files):
@@ -1504,6 +1633,225 @@ def open_decode_cora_insitu(path_files, platform):
         return dss
 
 
+#: Coordinates kept by `open_decode_cmems_insitu`
+_CMEMS_INSITU_COORDS = ["time", "lon", "lat", "depth"]
+
+#: Use a process pool to decode at least this many CMEMS in-situ files
+_INSITU_POOL_MIN_FILES = 50
+
+#: Maximum number of processes decoding CMEMS in-situ files
+_INSITU_POOL_MAX_WORKERS = 16
+
+
+def _prefer_adjusted(ds):
+    """Merge every Argo ``X_ADJUSTED`` variable into ``X``, before decoding.
+
+    ``cf_cmems_argo.cfg`` lists ``X_ADJUSTED`` then ``X`` as alt_names of
+    pres/temp/sal (and of their QC), but when both exist xoa does not always
+    pick the first one: for pres the choice depended on the Python hash seed,
+    i.e. changed from one run to the next. Leave a single candidate instead:
+    ``X`` takes the adjusted value wherever it is defined and keeps the raw
+    one elsewhere (real-time profiles have no adjusted values); ``X_QC``
+    follows the same choice, point by point. ``X_ADJUSTED`` and
+    ``X_ADJUSTED_QC`` are then dropped.
+
+    Parameters
+    ----------
+    ds : xarray.Dataset
+        Raw (not yet decoded) CMEMS Argo dataset.
+
+    Returns
+    -------
+    xarray.Dataset
+    """
+    suffix = "_ADJUSTED"
+    for adj in [name for name in ds.variables if name.endswith(suffix)]:
+        raw = adj[: -len(suffix)]
+        qc_adj, qc_raw = f"{adj}_QC", f"{raw}_QC"
+        if raw not in ds.variables:
+            renames = {adj: raw}
+            if qc_adj in ds.variables and qc_raw not in ds.variables:
+                renames[qc_adj] = qc_raw
+            ds = ds.rename(renames)
+            continue
+        has_adj = ds[adj].notnull()
+        merged = {raw: ds[adj].where(has_adj, ds[raw]).assign_attrs(ds[raw].attrs)}
+        if qc_adj in ds.variables and qc_raw in ds.variables:
+            merged[qc_raw] = ds[qc_adj].where(has_adj, ds[qc_raw]).assign_attrs(ds[qc_raw].attrs)
+        for name, da in merged.items():
+            da.encoding = ds[name].encoding
+            if name in ds.coords:
+                ds = ds.assign_coords({name: da})
+            else:
+                ds[name] = da
+        ds = ds.drop_vars([name for name in (adj, qc_adj) if name in ds.variables])
+    return ds
+
+
+def _decode_cmems_insitu_file(path, platform):
+    """Open and decode one CMEMS in-situ file (see `open_decode_cmems_insitu`).
+
+    Returns
+    -------
+    xarray.Dataset or None
+        None when the file holds no usable profile/level for `platform`.
+    """
+    cmems_coords = _CMEMS_INSITU_COORDS
+    cfspecs = xmeta.get_meta_specs(f"cmems_{platform}")
+    ds = xr.open_dataset(path, chunks={})
+    if platform == "argo":
+        ds = _prefer_adjusted(ds)
+    ds = cfspecs.decode(ds)
+    object_vars = [var for var in ds.data_vars if ds[var].dtype == "object"]
+    ds = ds.drop_vars(object_vars)
+    vars2drop = []
+    for var in ds.data_vars:
+        if var.isupper():
+            vars2drop.append(var)
+    ds = ds.drop_vars(vars2drop)
+    if "depth" in ds.dims:
+        ds = ds.swap_dims({"depth": "z"})
+    elif ("DEPTH" in ds.dims) or ("depth" in ds.dims):
+        ds = ds.swap_dims({"DEPTH": "z"})
+    if "DEPH" in ds.coords:
+        ds = ds.rename({"DEPH": "depth"})
+    if (("lon" in ds.lon.dims) and (ds.sizes["time"] == ds.sizes["lon"])) or (
+        ("lat" in ds.lon.dims) and (ds.sizes["time"] == ds.sizes["lat"])
+    ):
+        # ds = ds.drop_dims("POSITION")
+        lon_ds = ds.lon.assign_coords(lon=ds.time.data).rename({"lon": "time"})
+        lat_ds = ds.lat.assign_coords(lat=ds.time.data).rename({"lat": "time"})
+        ds = ds.drop_vars(["lon", "lat"])
+        if platform == "mooring":
+            ds["lat"] = lat_ds.isel(time=0)
+            ds["lon"] = lon_ds.isel(time=0)
+        else:
+            ds["lat"] = lat_ds
+            ds["lon"] = lon_ds
+    ds.set_coords(["lon", "lat"])
+    if "institution_country" in ds.attrs:
+        ds["country"] = xr.DataArray(
+            np.full(ds["lat"].shape, ds.institution_country),
+            dims=ds["lat"].dims,
+            coords=ds["lat"].coords,
+        )
+    if "wmo_platform_code" in ds.attrs:
+        ds["wmo"] = xr.DataArray(
+            np.full(ds["lat"].shape, ds.wmo_platform_code),
+            dims=ds["lat"].dims,
+            coords=ds["lat"].coords,
+        )
+
+    for coord in ds.coords:
+        if coord not in cmems_coords:
+            ds = ds.reset_coords(coord)
+    if ("depth" not in ds) and ("pres" in ds):
+        ds = depth_from_pres(ds)
+        if platform == "glider":
+            ds = ds.drop_vars("pres")
+    if "depth" in ds:
+        if platform == "argo":
+            # Keep profiles reaching below 10 m. One vectorized reduction
+            # instead of one dask compute + isel per profile.
+            if "time" in ds.depth.dims:
+                zdims = [d for d in ds.depth.dims if d != "time"]
+                keep = (ds.depth.min(dim=zdims) < -10.0).values
+                ds = ds.isel(time=np.flatnonzero(keep))
+            elif not bool(ds.depth.min() < -10.0):
+                return None
+            if ds.sizes["time"] == 0:
+                return None
+            ds["depth"] = -1 * ds["depth"]
+        if platform == "glider":
+            if ds["depth"].dims == ("z",):
+                ds["depth"] = ds["depth"].broadcast_like(ds["temp"])
+            if ds.depth.min() < 0:
+                ds["depth"] = -1 * ds["depth"]
+        if platform == "mooring":
+            if "time" in ds.depth.dims:
+                return None
+            iz2keep = []
+            for iz in range(ds.sizes["z"]):
+                if (
+                    (np.isfinite(ds.isel(z=iz).depth))
+                    and (ds.isel(z=iz).depth > 0.0)
+                    and (np.all(np.isfinite(ds.isel(z=iz).temp)))
+                ):
+                    iz2keep.append(iz)
+            ds = ds.isel(z=iz2keep)
+            if ds.depth.sizes["z"] == 0:
+                return None
+        if platform == "drifter":
+            ds = ds.isel(z=[-1])
+            if "time" in ds.depth.dims:
+                ds["depth"] = ds.depth.isel(time=1)
+            if "u" not in ds.data_vars:
+                ds["u"] = (
+                    ds.lon.differentiate("time", datetime_unit="s")
+                    * xgeo.EARTH_RADIUS
+                    * np.pi
+                    / 180
+                )
+                ds["u"] *= np.cos(np.radians(ds.lat.values))
+                ds["v"] = (
+                    ds.lat.differentiate("time", datetime_unit="s")
+                    * xgeo.EARTH_RADIUS
+                    * np.pi
+                    / 180
+                )
+    for var in ds.data_vars:
+        if var in cmems_coords:
+            ds = ds.set_coords(var)
+    for var in ds.data_vars:
+        if var in cmems_coords:
+            ds = ds.set_coords(var)
+    return ds
+
+
+def _decode_cmems_insitu_file_loaded(args):
+    """Pool worker: decode one file and load it so it can be sent back."""
+    path, platform = args
+    ds = _decode_cmems_insitu_file(path, platform)
+    if ds is None:
+        return None
+    ds = ds.load()
+    ds.close()
+    return ds
+
+
+def _decode_cmems_insitu_files(path_files, platform):
+    """Decode CMEMS in-situ files, in a process pool when there are many.
+
+    The xoa decoding is pure Python (~0.2 s per file, GIL-bound), so
+    hundreds of monthly Argo float files take minutes one after the other.
+    Above `_INSITU_POOL_MIN_FILES` files they are decoded in 'spawn'
+    processes (clean children, as in `armoor.data.plot.main_plot`); the
+    order of `path_files` is kept. Either way each decoded file is loaded
+    in memory (CMEMS in-situ files are small).
+    """
+    try:
+        ncpu = len(os.sched_getaffinity(0))
+    except AttributeError:
+        ncpu = os.cpu_count() or 1
+    nworkers = min(_INSITU_POOL_MAX_WORKERS, ncpu, len(path_files))
+    if len(path_files) < _INSITU_POOL_MIN_FILES or nworkers < 2:
+        # Loaded as in the pool, so both paths give the same (numpy-backed)
+        # datasets: kept lazy, hundreds of one-chunk-per-file arrays made the
+        # later concat/sortby graph explode.
+        dss = [_decode_cmems_insitu_file_loaded((path, platform)) for path in path_files]
+        return [ds for ds in dss if ds is not None]
+
+    import multiprocessing
+
+    logger.info(f"Decoding {len(path_files)} files with {nworkers} processes")
+    ctx = multiprocessing.get_context("spawn")
+    args = [(path, platform) for path in path_files]
+    chunksize = max(1, len(args) // (4 * nworkers))
+    with ctx.Pool(nworkers, initializer=register_cf) as pool:
+        dss = pool.map(_decode_cmems_insitu_file_loaded, args, chunksize=chunksize)
+    return [ds for ds in dss if ds is not None]
+
+
 def open_decode_cmems_insitu(path_files, platform):
     """
     Open CMEMS netcdf file(s) and store it into a ready-to-use dataset.
@@ -1519,111 +1867,7 @@ def open_decode_cmems_insitu(path_files, platform):
         CMEMS dataset.
     """
     # Open
-    cmems_coords = ["time", "lon", "lat", "depth"]
-    cfspecs = xmeta.get_meta_specs(f"cmems_{platform}")
-    dss = []
-    for path in path_files:
-        ds = cfspecs.decode(xr.open_dataset(path, chunks={}))
-        object_vars = [var for var in ds.data_vars if ds[var].dtype == "object"]
-        ds = ds.drop_vars(object_vars)
-        vars2drop = []
-        for var in ds.data_vars:
-            if var.isupper():
-                vars2drop.append(var)
-        ds = ds.drop_vars(vars2drop)
-        if "depth" in ds.dims:
-            ds = ds.swap_dims({"depth": "z"})
-        elif ("DEPTH" in ds.dims) or ("depth" in ds.dims):
-            ds = ds.swap_dims({"DEPTH": "z"})
-        if "DEPH" in ds.coords:
-            ds = ds.rename({"DEPH": "depth"})
-        if (("lon" in ds.lon.dims) and (ds.sizes["time"] == ds.sizes["lon"])) or (
-            ("lat" in ds.lon.dims) and (ds.sizes["time"] == ds.sizes["lat"])
-        ):
-            # ds = ds.drop_dims("POSITION")
-            lon_ds = ds.lon.assign_coords(lon=ds.time.data).rename({"lon": "time"})
-            lat_ds = ds.lat.assign_coords(lat=ds.time.data).rename({"lat": "time"})
-            ds = ds.drop_vars(["lon", "lat"])
-            if platform == "mooring":
-                ds["lat"] = lat_ds.isel(time=0)
-                ds["lon"] = lon_ds.isel(time=0)
-            else:
-                ds["lat"] = lat_ds
-                ds["lon"] = lon_ds
-        ds.set_coords(["lon", "lat"])
-        if "institution_country" in ds.attrs:
-            ds["country"] = xr.DataArray(
-                np.full(ds["lat"].shape, ds.institution_country),
-                dims=ds["lat"].dims,
-                coords=ds["lat"].coords,
-            )
-        if "wmo_platform_code" in ds.attrs:
-            ds["wmo"] = xr.DataArray(
-                np.full(ds["lat"].shape, ds.wmo_platform_code),
-                dims=ds["lat"].dims,
-                coords=ds["lat"].coords,
-            )
-
-        for coord in ds.coords:
-            if coord not in cmems_coords:
-                ds = ds.reset_coords(coord)
-        if ("depth" not in ds) and ("pres" in ds):
-            ds = depth_from_pres(ds)
-            if platform == "glider":
-                ds = ds.drop_vars("pres")
-        if "depth" in ds:
-            if platform == "argo":
-                dssi = []
-                for itime in range(ds.sizes["time"]):
-                    dsi = ds.isel(time=[itime])
-                    if dsi.depth.min() < -10.0:
-                        dssi.append(dsi)
-                if len(dssi) == 0:
-                    continue
-                ds = xr.combine_nested(dssi, "time", data_vars="all")
-                ds["depth"] = -1 * ds["depth"]
-            if platform == "glider":
-                if ds["depth"].dims == ("z",):
-                    ds["depth"] = ds["depth"].broadcast_like(ds["temp"])
-                if ds.depth.min() < 0:
-                    ds["depth"] = -1 * ds["depth"]
-            if platform == "mooring":
-                if "time" in ds.depth.dims:
-                    continue
-                iz2keep = []
-                for iz in range(ds.sizes["z"]):
-                    if (
-                        (np.isfinite(ds.isel(z=iz).depth))
-                        and (ds.isel(z=iz).depth > 0.0)
-                        and (np.all(np.isfinite(ds.isel(z=iz).temp)))
-                    ):
-                        iz2keep.append(iz)
-                ds = ds.isel(z=iz2keep)
-                if ds.depth.sizes["z"] == 0:
-                    continue
-            if platform == "drifter":
-                ds = ds.isel(z=[-1])
-                if "time" in ds.depth.dims:
-                    ds["depth"] = ds.depth.isel(time=1)
-                if "u" not in ds.data_vars:
-                    ds["u"] = (
-                        ds.lon.differentiate("time", datetime_unit="s")
-                        * xgeo.EARTH_RADIUS
-                        * np.pi
-                        / 180
-                    )
-                    ds["u"] *= np.cos(np.radians(ds.lat.values))
-                    ds["v"] = (
-                        ds.lat.differentiate("time", datetime_unit="s")
-                        * xgeo.EARTH_RADIUS
-                        * np.pi
-                        / 180
-                    )
-        for var in ds.data_vars:
-            if var in cmems_coords:
-                ds = ds.set_coords(var)
-        dss.append(ds)
-        ds.close()
+    dss = _decode_cmems_insitu_files(path_files, platform)
     if platform == "argo":
         ds = concat_argo(dss)
         if "TRAJECTORY" in ds:
@@ -1813,6 +2057,11 @@ def _finalize_croco(ds):
         if "depth" in ds.coords:
             # positive depth: its attributes are set by format_cf
             depth = -ds.depth
+            # decode_sigma yields float64 (the largest variable of the
+            # dataset, 2x a float32 field); float32 keeps ~0.5 mm precision
+            # at 6000 m, far below the model's vertical resolution.
+            if depth.dtype == np.float64:
+                depth = depth.astype("float32")
             depth.attrs = {}
             ds = ds.assign_coords(depth=depth)
 
@@ -1905,19 +2154,14 @@ def open_decode_croco(path_file, fmt="croco"):
     data_files = [f for f in path_file if f != grid_file] if has_separate_grid else list(path_file)
     n_files = len(data_files)
 
-    # Use native file dim names (pre-decode: eta_rho/xi_rho, not y_rho/x_rho)
-    # and large chunks to minimise dask task count.
-    nx = ds_grid.sizes["xi_rho"]
-    ny = ds_grid.sizes["eta_rho"]
-    chunk_x = min(nx, 1024)
-    chunk_y = min(ny, 1024)
+    # Large chunks computed from the stored ones, see armoor.chunks.read_chunks
+    # (native file dim names, pre-decode). The dimensions of the grid only
+    # (e.g. bathy) are never split.
     chunks = {
-        "time": 1,
-        "eta_rho": chunk_y,
-        "xi_rho": chunk_x,
-        "eta_v": chunk_y,
-        "xi_u": chunk_x,
+        dim: -1 for dim in ("s_rho", "s_w", "eta_rho", "xi_rho", "eta_u", "xi_u", "eta_v", "xi_v")
     }
+    chunks.update(read_chunks(data_files[0]))
+    logger.info(f"Read chunks: {chunks}")
 
     ds = xr.open_mfdataset(
         data_files,
@@ -3101,32 +3345,15 @@ def concat_argo(list_ds):
     """
     dim_z = np.max([ds.sizes["z"] for ds in list_ds])
     for ids, dsin in enumerate(list_ds):
-        dsin = dsin.reset_coords("depth")
-        if dsin.sizes["z"] != dim_z:
-            das = []
-            for var in dsin.data_vars:
-                if "z" in dsin[var].dims:
-                    arr1 = dsin[var].values
-                    dim_z_to_fill = dim_z - arr1.shape[1]
-                    arr2 = np.nan * np.ones((arr1.shape[0], dim_z_to_fill))
-                    arr3 = np.concatenate((arr1, arr2), axis=1)
-                    das.append(
-                        xr.DataArray(
-                            data=arr3,
-                            dims=["time", "z"],
-                            name=var,
-                            coords={
-                                "time": dsin.time,
-                                "lon": dsin.lon,
-                                "lat": dsin.lat,
-                            },
-                            attrs=dsin[var].attrs,
-                        )
-                    )
-                else:
-                    das.append(dsin[var])
-            ds = xr.merge(das)
-            ds = ds.set_coords("depth")
-            list_ds[ids] = ds
-    ds = xr.combine_nested(list_ds, "time")
+        nfill = dim_z - dsin.sizes["z"]
+        if nfill:
+            # NaN-pad every "z" variable (depth included) at the bottom, in
+            # one lazy-friendly operation: no per-variable .values/merge.
+            # Padded variables are float64, as the former NaN concatenation.
+            dsin = dsin.reset_coords("depth")
+            zvars = [var for var in dsin.data_vars if "z" in dsin[var].dims]
+            padded = dsin[zvars].astype("float64").pad(z=(0, nfill), constant_values=np.nan)
+            ds = dsin.drop_vars(zvars).assign({var: padded[var] for var in zvars})
+            list_ds[ids] = ds.set_coords("depth")
+    ds = xr.combine_nested(list_ds, "time", data_vars="all")
     return ds.sortby("time")

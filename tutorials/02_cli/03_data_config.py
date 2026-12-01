@@ -98,7 +98,7 @@ print(sorted(os.listdir(workdir)))
 #
 # Run once here, all the way through to the PNG ``armoor-data`` renders for
 # this config (paths recorded in ``ncs_png.json`` via ``--jsonfile``).
-# Passing ``--filters-only`` instead stops right after the load/filter
+# Passing ``--only load`` instead stops right after the load/filter
 # stage -- useful on its own when only the intermediate data is needed --
 # but since it's a strict subset of the full run, this tutorial runs the
 # full pipeline once and inspects the intermediate Zarr it leaves behind as
@@ -119,7 +119,7 @@ subprocess.run(
 # intermediate Zarr store, at a path derived from the metazone and source
 # names: ``data/metazones/<metazone>/<source>/prod_<source>.zarr``. Handy
 # to inspect directly with ``xarray``, without a separate
-# ``--filters-only`` run.
+# ``--only load`` run.
 
 ds = xr.open_zarr(os.path.join(workdir, "data/metazones/datazone/glo12/prod_glo12.zarr"))
 print(ds)

@@ -132,6 +132,24 @@ plt.style.use('seaborn-v0_8-whitegrid')
 plt.rcParams.update({'font.size': 8})
 
 
+def _drop_empty_profiles(dsprod, dsref):
+    """Mask missing values and drop the time steps and levels empty in ref or prod.
+
+    Ref and prod share their time and z dimensions: the same ones are dropped
+    from both, so that their profiles stay paired.
+    """
+    dsprod = dsprod.where(dsprod.ptemp.notnull())
+    dsref = dsref.where(dsref.ptemp.notnull())
+    valid = dsref.ptemp.notnull()
+    extra = [d for d in dsprod.ptemp.dims if d not in valid.dims]
+    valid = valid & dsprod.ptemp.notnull().any(extra)
+    keep = {}
+    for dim in ("time", "z"):
+        if dim in valid.dims:
+            keep[dim] = valid.any([d for d in valid.dims if d != dim]).values
+    return dsprod.isel(keep), dsref.isel(keep)
+
+
 class PlotComp(MethodRegistry):
     """Generate comparison plots (dispersion diagrams, profiles, maps, time
     series) from a colocated armoor-comp-* output datatree.
@@ -656,8 +674,7 @@ class PlotComp(MethodRegistry):
                 logger.warning(f"z not in ref or prod data for {prod}, skipping")
                 continue
 
-            dsprod = dsprod.where(~dsprod.ptemp.isnull(), drop=True)
-            dsref = dsref.where(~dsref.ptemp.isnull(), drop=True)
+            dsprod, dsref = _drop_empty_profiles(dsprod, dsref)
             attrs = dsprod.attrs
             xtitle, xfigname = format_time_label(attrs, ds=dsprod)
             v_title, v_name = format_vertical_label(attrs)

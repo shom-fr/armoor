@@ -1,7 +1,10 @@
 import gc
 import itertools
 import logging
+import os
 import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Any, Tuple
 
@@ -12,14 +15,14 @@ from collections import defaultdict
 
 from armoor import ArmoorError
 from armoor.io import (
-    get_zarr_encoding,
     is_period_file,
     sort_ncs_by_suffix,
     write_dataset_to_zarr,
+    write_datatree_to_zarr,
 )
 from armoor.ranges import PERIOD_DIM
 from armoor.comp import GROUP_SUFFIX
-from armoor.comp.comparison import get_comparison
+from armoor.comp.comparison import Comparison, get_comparison
 from armoor.comp.stats import StatsComp
 from armoor.data.load import StagedDataset
 import armoor  # noqa: F401 — registers all xarray accessors
@@ -28,7 +31,30 @@ from armoor.diags.parcels import Parcels
 logger = logging.getLogger(__name__)
 
 DATA_TYPES = ("prod", "ref", "comp")
+# Otypes whose plots only use the member-averaged product (or just its attrs)
+# from the "prod/data" node -- see plot.timeseries_stats/timeseries_sel. For
+# these, StatsComp stores the member mean instead of the raw member-resolved
+# dataset, which would otherwise be concatenated and kept in memory for every
+# product (time x z x member, ~60 GB per product on a comp_argo run).
+MEMBER_AVERAGED_DATA_OTYPES = ("timeseries",)
+# Otypes made of one entry per profile, with the closest member.
+PROFILE_OTYPES = ("uvprofiles", "udiagts")
 EPOCH = "1950-01-01"
+# Number of output stores written at the same time, over all the otypes of
+# the run. Writing a store is bound by the latency of the file system (about
+# 220 small files each): on the Lustre scratch of belenos, 8 threads write
+# 4.6 times faster than one, and 16 threads are slower again than 8.
+MAX_CONCURRENT_WRITES = 8
+_WRITE_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_WRITES)
+
+
+def _write_output(dt, output_file):
+    """Write an output tree, with at most `MAX_CONCURRENT_WRITES` writes at once."""
+    with _WRITE_SLOTS:
+        write_datatree_to_zarr(dt, output_file)
+    logger.info(f"{output_file} saved")
+    return output_file
+
 
 # Re-exported for backward compatibility (still imported directly by tests).
 _DRIFTER_OTYPE_REMAP = get_comparison("comp_drifter").otype_remap
@@ -287,6 +313,41 @@ def concat_then_merge(datasets, dim="time"):
         concat_groups = dominant + renamed_minor
 
     return xr.merge(concat_groups, combine_attrs="override")
+
+
+def _link_output(path, source, output):
+    """Link an output file of the otype `source` in the directory of `output`.
+
+    Parameters
+    ----------
+    path : str
+        ``<comp>/output/<metazone>/<ref>/<source>/<sort_key>/<name>.zarr``.
+    source, output : str
+        Existing and new otypes.
+
+    Returns
+    -------
+    str
+        Path of the link, or `path` if the link cannot be created.
+    """
+    path = Path(path)
+    parts = list(path.parts)
+    index = len(parts) - 3
+    if index < 0 or parts[index] != source:
+        return str(path)
+    parts[index] = output
+    link = Path(*parts)
+    try:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink() or link.is_file():
+            link.unlink()
+        elif link.is_dir():
+            shutil.rmtree(link)  # from a previous run
+        link.symlink_to(os.path.relpath(path, link.parent), target_is_directory=True)
+    except OSError as exc:
+        logger.warning(f"Cannot link {link} ({exc}), using {path}")
+        return str(path)
+    return str(link)
 
 
 class OutputProcessor:
@@ -565,8 +626,12 @@ class OutputProcessor:
         prod_datasets = []
         ref_datasets = []
         try:
-            prod_datasets = [xr.open_dataset(f) for f in prod_files_list]
-            ref_datasets = [xr.open_dataset(f) for f in ref_files_list]
+            # cache=False: otherwise every array read while computing the
+            # stats (e.g. the member mean) stays pinned in memory inside the
+            # "data" node kept in the result trees, for every file of every
+            # product until _save_outputs.
+            prod_datasets = [xr.open_dataset(f, cache=False) for f in prod_files_list]
+            ref_datasets = [xr.open_dataset(f, cache=False) for f in ref_files_list]
 
             # Process each file pair
             for file_idx in range(num_files):
@@ -578,7 +643,7 @@ class OutputProcessor:
                 # signature) alongside the real vertical-profile file --
                 # uvprofiles/udiagts only plot the latter, and mixing the
                 # two would misalign the "data"/"closest" bin lists below.
-                if output in ("uvprofiles", "udiagts") and "z" not in ds_ref.dims:
+                if output in PROFILE_OTYPES and "z" not in ds_ref.dims:
                     continue
 
                 # uvprofiles/udiagts need one entry per real profile, but
@@ -588,7 +653,7 @@ class OutputProcessor:
                 # same coloc file. Split those apart here, scoped to just
                 # these two otypes, instead of hardening the shared coloc
                 # stage for everyone.
-                if output in ("uvprofiles", "udiagts") and ds_ref.sizes.get("time", 1) > 1:
+                if output in PROFILE_OTYPES and ds_ref.sizes.get("time", 1) > 1:
                     pairs = [
                         (ds_prod.isel(time=[it]), ds_ref.isel(time=[it]))
                         for it in range(ds_ref.sizes["time"])
@@ -629,11 +694,7 @@ class OutputProcessor:
         # udiagts read a single representative profile instead of the
         # ensemble mean/std.
         closest_ds = None
-        if (
-            output in ("uvprofiles", "udiagts")
-            and "member" in ds_prod.dims
-            and "depth" in ds_prod.variables
-        ):
+        if output in PROFILE_OTYPES and "member" in ds_prod.dims and "depth" in ds_prod.variables:
             # Colocation runs once per metazone and is shared by every
             # otype, so a sort_key bucket here can also hold the mld-only
             # file (no "z"/"depth", split apart upstream by dims signature)
@@ -647,7 +708,10 @@ class OutputProcessor:
         # Prepare statistics configuration
         stats = output_params.get("stat").copy() if output_params.get("stat") else None
         # Compute statistics and comparisons
-        dt_prod, dt_ref, dt_comps = StatsComp(mparams, ds_prod, ds_ref, stats).compute()
+        keep_member_data = output not in MEMBER_AVERAGED_DATA_OTYPES
+        dt_prod, dt_ref, dt_comps = StatsComp(
+            mparams, ds_prod, ds_ref, stats, keep_member_data=keep_member_data
+        ).compute()
         dt_comps = self.comparison.compute_comparison(dt_comps, ds_ref, ds_prod, output)
         if closest_ds is not None:
             dt_prod.update(xr.DataTree.from_dict({"closest": closest_ds}))
@@ -694,7 +758,7 @@ class OutputProcessor:
                 concatenated_dataset = self._concatenate_time_datasets(datasets)
             elif len(datasets) == 1:
                 concatenated_dataset = datasets[0]
-            elif output in ("uvprofiles", "udiagts", "sections"):
+            elif output in (*PROFILE_OTYPES, "sections"):
                 # No fusion requested: keep one dataset per dims-signature
                 # group sharing this sort_key (e.g. sections always splits
                 # a "mld"-only group -- no "z" dim -- from the depth-
@@ -798,33 +862,34 @@ class OutputProcessor:
         -------
         List of saved output file paths
         """
-        output_files = []
-
         # Create base output directory
         dirout = staged.output_dir("output", ref_name=ref_name, output=output)
 
         # Get all sorting keys
         sort_keys = list(sorted_prods[list(sorted_prods.keys())[0]]["prod"].keys())
 
-        # Save outputs for each sorting group
-        for sort_key in sort_keys:
-            sort_dir = dirout / sort_key
-            sort_dir.mkdir(parents=True, exist_ok=True)
+        # Save outputs for each sorting group, several stores at once
+        futures = []
+        with ThreadPoolExecutor(MAX_CONCURRENT_WRITES) as pool:
+            for sort_key in sort_keys:
+                sort_dir = dirout / sort_key
+                sort_dir.mkdir(parents=True, exist_ok=True)
 
-            if output_params.get("output"):
-                # Save all products in a single file
-                output_file = self._save_combined_output(
-                    processed_datasets, sort_key, sort_dir, sorted_prods
-                )
-                output_files.append(str(output_file))
-            else:
-                # Save each product separately
-                separate_files = self._save_separate_outputs(
-                    processed_datasets, sort_key, sort_dir, sorted_prods
-                )
-                output_files.extend([str(f) for f in separate_files])
-
-        return output_files
+                if output_params.get("output"):
+                    # Save all products in a single file
+                    futures.append(
+                        self._save_combined_output(
+                            processed_datasets, sort_key, sort_dir, sorted_prods, pool
+                        )
+                    )
+                else:
+                    # Save each product separately
+                    futures.extend(
+                        self._save_separate_outputs(
+                            processed_datasets, sort_key, sort_dir, sorted_prods, pool
+                        )
+                    )
+            return [str(future.result()) for future in futures]
 
     def _save_combined_output(
         self,
@@ -832,7 +897,8 @@ class OutputProcessor:
         sort_key: str,
         sort_dir: Path,
         sorted_prods: Dict[str, Dict],
-    ) -> Path:
+        pool: ThreadPoolExecutor,
+    ):
         """
         Save all products in a combined output file.
 
@@ -846,10 +912,12 @@ class OutputProcessor:
             Output directory for this sort group
         sorted_prods
             Sorted product information
+        pool
+            Executor that writes the file
 
         Returns
         -------
-        Path to saved combined file
+        Future of the path to the saved combined file
         """
         dt = xr.DataTree()
 
@@ -876,10 +944,7 @@ class OutputProcessor:
 
         # Save combined file
         output_file = sort_dir / "all.zarr"
-        encoding = get_zarr_encoding(dt)
-        dt.to_zarr(output_file, mode="w", encoding=encoding)
-        logger.info(f"{output_file} saved")
-        return output_file
+        return pool.submit(_write_output, dt, output_file)
 
     def _save_separate_outputs(
         self,
@@ -887,7 +952,8 @@ class OutputProcessor:
         sort_key: str,
         sort_dir: Path,
         sorted_prods: Dict[str, Dict],
-    ) -> List[Path]:
+        pool: ThreadPoolExecutor,
+    ) -> List:
         """
         Save each product in a separate output file.
 
@@ -901,12 +967,14 @@ class OutputProcessor:
             Output directory for this sort group
         sorted_prods
             Sorted product information
+        pool
+            Executor that writes the files
 
         Returns
         -------
-        List of paths to saved files
+        List of the futures of the paths to the saved files
         """
-        output_files = []
+        futures = []
 
         for prod_name in sorted_prods.keys():
             dt = xr.DataTree()
@@ -923,12 +991,9 @@ class OutputProcessor:
 
             # Save product file
             output_file = sort_dir / f"{prod_name}.zarr"
-            encoding = get_zarr_encoding(dt)
-            dt.to_zarr(output_file, mode="w", encoding=encoding)
-            output_files.append(output_file)
-            logger.info(f"{output_file} saved")
+            futures.append(pool.submit(_write_output, dt, output_file))
 
-        return output_files
+        return futures
 
 
 class OutputPipelineManager:
@@ -980,6 +1045,70 @@ class OutputPipelineManager:
 
         return filtered_results
 
+    def _sharing_key(self, output_config: List[Dict[str, Any]]):
+        """Return a key equal for the outputs holding the same data, or None.
+
+        Several otypes only differ by their plots (e.g. mvprofiles, mdiagts
+        and diagdisp_sel, or uvprofiles and udiagts). None means that the
+        output cannot share its data.
+        """
+        if type(self.comparison).compute_comparison is not Comparison.compute_comparison:
+            return None  # the data may depend on the otype
+        metazone, output, _, _ = self.processor._parse_configuration(output_config)
+        params = {
+            key: value
+            for key, value in self.comparison.outputs_params[output].items()
+            if key not in ("mparams_pro", "mparams_con")
+        }
+        return (
+            metazone,
+            repr(sorted(params.items())),
+            output in PROFILE_OTYPES,
+            output in MEMBER_AVERAGED_DATA_OTYPES,
+            output == "sections",
+        )
+
+    def _group_configurations(self, output_configs):
+        """Group the configurations of the outputs holding the same data."""
+        groups = defaultdict(list)
+        for i, config in enumerate(output_configs):
+            key = self._sharing_key(config)
+            groups[i if key is None else key].append(config)
+        return list(groups.values())
+
+    def process_group(self, group: List[List[Dict[str, Any]]]) -> Dict[str, Dict[str, List[str]]]:
+        """Process outputs holding the same data: compute once, then link.
+
+        Parameters
+        ----------
+        group
+            Output configurations, see `_group_configurations`
+
+        Returns
+        -------
+        Dictionary with only non-empty results, for all the outputs
+        """
+        # Compatibility with the metazone depends on the otype
+        configs = {}
+        for config in group:
+            metazone, output, mparams, oparams = self.processor._parse_configuration(config)
+            if output not in configs and self.processor._validate_output_compatibility(
+                oparams, mparams, metazone, output
+            ):
+                configs[output] = config
+        if not configs:
+            return {}
+        (source, config), *others = configs.items()
+        results = self.process_and_extract(config)
+        if source in results:
+            for output, _ in others:
+                logger.info(f"{output} holds the same data as {source}: linking its files")
+                results[output] = {
+                    metazone: [_link_output(path, source, output) for path in paths]
+                    for metazone, paths in results[source].items()
+                }
+        return results
+
     def process_all_outputs(
         self, ncs: Dict[str, Any], metazones_in: Dict[str, Any], outputs: Dict[str, Any], **kwargs
     ) -> Dict[str, Dict[str, List[str]]]:
@@ -1011,7 +1140,8 @@ class OutputPipelineManager:
         output_configs = self._prepare_output_configurations(ncs, metazones_in, outputs, **kwargs)
         # Create delayed tasks for parallel processing
         delayed_tasks = [
-            dask.delayed(self.process_and_extract)(config) for config in output_configs
+            dask.delayed(self.process_group)(group)
+            for group in self._group_configurations(output_configs)
         ]
 
         # Execute all tasks in parallel

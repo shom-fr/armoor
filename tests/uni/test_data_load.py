@@ -206,3 +206,132 @@ class TestStagedDataset:
         assert new_sd.vrange is None
         assert new_sd.trange is None
         assert new_sd.time is None
+
+
+class TestDropUnusedVarsBeforeStaging:
+    """Variables no metazone keeps are dropped before zarr staging."""
+
+    @pytest.fixture
+    def model_ds(self):
+        shape4, shape3 = (2, 3, 4, 5), (2, 4, 5)
+        dims4, dims3 = ("time", "z", "y", "x"), ("time", "y", "x")
+        depth = np.broadcast_to(
+            np.array([5.0, 50.0, 500.0])[None, :, None, None], shape4
+        ).copy()
+        ds = xr.Dataset(
+            {
+                "ptemp": (dims4, 10 + np.random.rand(*shape4).astype("float32")),
+                "sal": (dims4, 35 + np.random.rand(*shape4).astype("float32")),
+                "u": (dims4, np.random.rand(*shape4).astype("float32")),
+                "v": (dims4, np.random.rand(*shape4).astype("float32")),
+                "shflux": (dims3, np.random.rand(*shape3).astype("float32")),
+                "bathy": (("y", "x"), np.full((4, 5), 1000.0, dtype="float32")),
+            },
+            coords={
+                "time": pd.date_range("2024-01-01", periods=2, freq="D"),
+                "lon": (("y", "x"), np.tile(np.linspace(40, 44, 5), (4, 1))),
+                "lat": (("y", "x"), np.tile(np.linspace(10, 13, 4)[:, None], (1, 5))),
+                "depth": (dims4, depth),
+            },
+        )
+        return ds.chunk({"time": 1})
+
+    def test_keeps_only_oceanvars_inputs(self, model_ds):
+        from armoor.data.load import _drop_unused_vars_before_staging
+
+        metazones = {"A": {"oceanvars": ["ptemp", "sal"]}, "B": {"oceanvars": ["ptemp"]}}
+        out = _drop_unused_vars_before_staging(model_ds, metazones)
+        assert set(out.data_vars) == {"ptemp", "sal"}
+        assert set(out.coords) == set(model_ds.coords)
+
+    def test_output_unchanged_by_the_drop(self, model_ds):
+        from armoor.data.load import _drop_unused_vars_before_staging
+
+        vnames = ["ptemp", "sal", "pres"]
+        out = _drop_unused_vars_before_staging(model_ds, {"A": {"oceanvars": vnames}})
+        assert "u" not in out and "shflux" not in out
+        for vname in vnames:
+            xr.testing.assert_allclose(
+                out.oceanvars.sel(vname).compute(), model_ds.oceanvars.sel(vname).compute()
+            )
+
+    def test_keeps_qc_variable(self, model_ds):
+        from armoor.data.load import _drop_unused_vars_before_staging
+
+        metazones = {"A": {"oceanvars": ["ptemp"], "qc": ["u", 0, 1]}}
+        out = _drop_unused_vars_before_staging(model_ds, metazones)
+        assert set(out.data_vars) == {"ptemp", "u"}
+
+    def test_unchanged_when_a_metazone_has_no_oceanvars(self, model_ds):
+        from armoor.data.load import _drop_unused_vars_before_staging
+
+        metazones = {"A": {"oceanvars": ["ptemp"]}, "B": {}}
+        out = _drop_unused_vars_before_staging(model_ds, metazones)
+        assert set(out.data_vars) == set(model_ds.data_vars)
+
+
+class TestStagingDirectory:
+    """The staging zarr must not collide with other jobs/users in /dev/shm."""
+
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_private_directory_removed(self, monkeypatch, tmp_path, fails):
+        from armoor.data import load
+
+        # Leftover of another run, under the former fixed name
+        leftover = tmp_path / "tmp_croco1_0.zarr"
+        leftover.mkdir()
+        staged = []
+
+        def fake_write(ds, path, **kwargs):
+            Path(path).mkdir()
+            staged.append(Path(path))
+
+        def fake_compute(jobs):
+            if fails:
+                raise RuntimeError("staging failure")
+
+        monkeypatch.setattr(load, "_get_zarr_tmp_dir", lambda needed_bytes=0: tmp_path)
+        monkeypatch.setattr(load, "write_dataset_to_zarr", fake_write)
+        monkeypatch.setattr(load, "compute_bundled_zarr_writes", fake_compute)
+        monkeypatch.setattr(
+            load, "_process_metazone_from_union_zarr", lambda zfile, *args: "out.zarr"
+        )
+
+        ds = xr.Dataset({"ptemp": ("x", np.arange(3.0))})
+        for _ in range(2):
+            if fails:
+                with pytest.raises(RuntimeError, match="staging failure"):
+                    load._process_large_dataset_pipelined([ds], "croco1", {"A": {}}, "d")
+            else:
+                ncs = load._process_large_dataset_pipelined([ds], "croco1", {"A": {}}, "d")
+                assert ncs == ["out.zarr"]
+
+        assert staged[0] != staged[1]
+        assert [p.name for p in tmp_path.iterdir()] == [leftover.name]
+
+
+@pytest.mark.parametrize(
+    "env, expected",
+    [
+        ({"SLURM_MEM_PER_NODE": "153600"}, "tmpdir"),  # 150G: 96 GB staging does not fit
+        ({"SLURM_MEM_PER_NODE": "256000"}, "shm"),  # 250G
+        ({"SLURM_MEM_PER_CPU": "2000", "SLURM_CPUS_ON_NODE": "128"}, "shm"),  # 250 GB
+        ({}, "shm"),  # outside Slurm
+    ],
+)
+def test_zarr_tmp_dir_fits_job_memory(tmp_path, monkeypatch, env, expected):
+    """/dev/shm is only used when the staging fits in the job memory."""
+    from armoor.data import load
+
+    dirs = {"shm": tmp_path / "shm", "tmpdir": tmp_path / "tmpdir"}
+    for path in dirs.values():
+        path.mkdir()
+    monkeypatch.setattr(load, "_SHM_DIR", dirs["shm"])
+    monkeypatch.setenv("TMPDIR", str(dirs["tmpdir"]))
+    for name in ("SLURM_MEM_PER_NODE", "SLURM_MEM_PER_CPU", "SLURM_CPUS_ON_NODE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(load.shutil, "disk_usage", lambda path: type("U", (), {"free": 10**15})())
+    needed = int(96.3e9 * load._STAGING_COMPRESS_RATIO)
+    assert load._get_zarr_tmp_dir(needed_bytes=needed) == dirs[expected]

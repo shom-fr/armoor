@@ -370,7 +370,11 @@ def compute_bundled_zarr_writes(write_jobs):
             num_workers = 1
         else:
             num_workers = ncpus - 2
-        kw["num_workers"] = min(num_workers, max(n_jobs * 4, ncpus // 4))
+        num_workers = min(num_workers, max(n_jobs * 4, ncpus // 4))
+        # Never more threads than the CPUs given to the job (Slurm cgroup)
+        if hasattr(os, "sched_getaffinity"):
+            num_workers = min(num_workers, len(os.sched_getaffinity(0)))
+        kw["num_workers"] = num_workers
 
     # dt is the progress-bar refresh interval, but it also caps the delay
     # dask's ProgressBar._finish() incurs on exit: it joins a background
@@ -563,6 +567,28 @@ def get_zarr_encoding(ds: xr.Dataset, rechunk: bool = True) -> dict:
     encoding dict for .to_zarr()
     """
     return create_fast_encoding(ds)
+
+
+def write_datatree_to_zarr(dt: xr.DataTree, path) -> None:
+    """Write a datatree to a new zarr store, consolidating its metadata once.
+
+    By default, ``DataTree.to_zarr`` consolidates the metadata of the whole
+    store after writing each node, reading again every metadata file written
+    so far: the cost is quadratic in the number of nodes, and prohibitive on a
+    parallel file system (e.g. uvprofiles/udiagts, with nodes per profile).
+
+    Parameters
+    ----------
+    dt : xarray.DataTree
+        Tree to write.
+    path : str or Path
+        Output store, overwritten if it exists.
+    """
+    if os.path.islink(path):
+        # Link to another output of a previous run, which must not be modified
+        os.unlink(path)
+    dt.to_zarr(path, mode="w", encoding=get_zarr_encoding(dt), consolidated=False)
+    zarr.consolidate_metadata(str(path))
 
 
 def zarrs2netcdfs(fins):

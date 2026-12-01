@@ -61,39 +61,34 @@ only the colocation stage and the on-disk layout differ between
      - ``./data/plot/{metazone}/``
      - ``./{comp}/plot/{metazone}/{ref.name}/{otype}/``
 
-Each stage's flag lets you stop the pipeline right after it, to inspect
-intermediate zarr files while you iterate on a config:
+``--only`` and ``--skip`` select the stages to run, which must be
+consecutive (``comp`` stands for ``coloc,output``), e.g. to inspect
+intermediate zarr files while you iterate on a config. Each run writes in
+``--jsonfile`` what the next stage needs, given back with ``--from-load``,
+``--from-coloc`` or ``--from-output``:
 
-.. list-table::
-   :header-rows: 1
-   :widths: 25 75
+.. code-block:: bash
 
-   * - Flag
-     - Effect
-   * - ``--filters-only``
-     - Stop after filtering (and, for ``armoor-data``, interpolation).
-   * - ``--coloc-only``
-     - (``armoor-comp-*`` only) Stop after colocation, before computing
-       outputs.
-   * - ``--no-plot``
-     - Run the full pipeline but skip the plot stage.
-   * - ``--plot-only OTYPE``
-     - Regenerate plots for a single output type from already-computed
-       zarr files (requires ``--input-json``, produced by a prior run).
+    armoor-comp-argo MZ comp.cfg 20 --only load,coloc --jsonfile coloc.json
+    armoor-comp-argo MZ comp.cfg 20 --skip load,coloc --from-coloc coloc.json
+
+``--datasets`` and ``--otypes`` restrict the datasets loaded and the output
+types computed and plotted. The former options (``--filters-only``,
+``--coloc-only``, ``--no-plot``, ``--plot-only``, ``--input-json``,
+``--load-only``, ``--input-zarrs``, ``--dask-*``) are deprecated.
 
 HPC dispatch
 =============
 
 ``--hosts-cfg PATH`` (pointing at a *woom* ``hosts.cfg``) switches
 ``armoor-data``/``armoor-comp-*`` from running stages in the foreground to
-submitting them as Slurm/PBS jobs, in four waves (Wave 0: per-dataset
-load; Wave 1: colocation; Wave 2: output computation; Wave 3: plotting --
-implemented in ``armoor.cli.hpc``), with per-stage walltime/queue/cpu
-counts read from the ``[hpc]`` section of the data/output ``.cfg``. The
-``--load-only``/``--input-zarrs``/``--input-json``/``--jsonfile`` flags
-exist purely to hand intermediate state (lists of zarr paths, as JSON)
-between waves -- they are what the HPC job scripts pass to themselves, not
-something you normally set by hand in an interactive run.
+submitting them as Slurm/PBS jobs, in waves (Wave 0: per-dataset load;
+Wave 1: colocation and outputs per metazone; Wave 2: merge; Wave 3:
+plotting per output type -- implemented in ``armoor.cli.hpc``), with
+per-stage walltime/queue/cpu counts read from the ``[hpc]`` section of the
+data/output ``.cfg``. Only the waves of the selected stages run: each job
+runs its own stages with ``--only`` and reads the JSON of the previous wave
+with ``--from-*``.
 
 The odd ones out
 ==================
