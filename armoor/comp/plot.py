@@ -15,7 +15,7 @@ from mpl_toolkits.axes_grid1 import make_axes_locatable
 from xoa.geo import haversine
 from xoa.plot import plot_minimap, plot_ts
 
-from armoor import CMAP_VARS, LINE_COLORS, ArmoorError
+from armoor import LINE_COLORS, CMAP_VARS
 from armoor.dispatch import MethodRegistry
 from armoor.plot import (
     create_subplots,
@@ -132,35 +132,6 @@ plt.style.use('seaborn-v0_8-whitegrid')
 plt.rcParams.update({'font.size': 8})
 
 
-_SHARED_DIMS = ("time", "z", "y", "x")
-
-
-def _check_shared_dims(ref, prod, context):
-    """Check that ref and prod have the same time, z, y and x dimensions.
-
-    Parameters
-    ----------
-    ref, prod : xarray.Dataset or xarray.DataArray
-        Reference and product data of one comparison.
-    context : str
-        Plot and product, for the error message.
-
-    Raises
-    ------
-    ArmoorError
-        If one of these dimensions is missing from one of them, or has
-        another size.
-    """
-    for dim in _SHARED_DIMS:
-        sizes = (ref.sizes.get(dim), prod.sizes.get(dim))
-        if sizes[0] != sizes[1]:
-            raise ArmoorError(
-                f"{context}: ref and prod must share the {dim} dimension, "
-                f"got sizes {sizes[0]} and {sizes[1]} "
-                f"(ref {dict(ref.sizes)}, prod {dict(prod.sizes)})"
-            )
-
-
 def _drop_empty_profiles(dsprod, dsref):
     """Mask missing values and drop the time steps and levels empty in ref or prod.
 
@@ -235,16 +206,11 @@ class PlotComp(MethodRegistry):
         figname : str
             Output PNG filename (relative to the plot output dir).
         """
-        daref = dsref[varname]
-        daprod = dsprod[varname]
-        _check_shared_dims(daref, daprod, f"diagdisp {varname} {dsprod.attrs.get('data_name')}")
-        # Pair the values point by point, whatever the order of the dimensions
-        daprod = daprod.transpose(*[d for d in daref.dims if d in daprod.dims], ...)
         fig, ax = create_subplots(nrows=1, figsize=(8, 8), title=figtitle.format(**locals()))
         ax = ax[0]
         ax = diagdisp(
-            daref,
-            daprod,
+            dsref[varname],
+            dsprod[varname],
             ax,
             x_label=f"{dsref.attrs['data_name']}",
             y_label=f"{dsprod.attrs['data_name']}",
@@ -462,8 +428,6 @@ class PlotComp(MethodRegistry):
                 logger.warning(f"z not in ref or prod data for {prod}, skipping")
                 continue
 
-            _check_shared_dims(dsref, dsprod, f"mdiagts {prod}")
-            dsprod, dsref = _drop_empty_profiles(dsprod, dsref)
             dsprod = dsprod.stack({"npt": list(dsprod.sizes.keys())})
             dsref = dsref.stack({"npt": list(dsref.sizes.keys())})
             dsprod = dsprod.where(~dsprod.ptemp.isnull(), drop=True)
@@ -710,7 +674,6 @@ class PlotComp(MethodRegistry):
                 logger.warning(f"z not in ref or prod data for {prod}, skipping")
                 continue
 
-            _check_shared_dims(dsref, dsprod, f"mvprofiles {prod}")
             dsprod, dsref = _drop_empty_profiles(dsprod, dsref)
             attrs = dsprod.attrs
             xtitle, xfigname = format_time_label(attrs, ds=dsprod)
@@ -1864,7 +1827,6 @@ class PlotComp(MethodRegistry):
                     daref = _drop_group_suffix(dsref_all[[var]])[var]
                     daprod = _drop_group_suffix(dsprod_all[[var]])[var]
                     dacomp = _drop_group_suffix(dscomp_all[[var]])[var]
-                    _check_shared_dims(daref, daprod, f"sections {var} {prod_name}")
 
                     units = daref.attrs.get("units")
                     figtitle = (
