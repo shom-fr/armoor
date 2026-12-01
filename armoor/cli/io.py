@@ -30,6 +30,9 @@ DATA_STAGES = ("load", "output", "plot")
 #: Shortcuts accepted by --only and --skip.
 STAGE_ALIASES = {"comp": ("coloc", "output")}
 
+#: Default number of dask threads and plotting processes.
+DEFAULT_NWORKERS = 4
+
 # Options replaced by --only/--skip/--from-*/--datasets/--otypes/--nworkers.
 # Still accepted, hidden from the help, with a deprecation warning.
 _DEPRECATED_DASK_IGNORED = (
@@ -151,7 +154,7 @@ def add_comp_parser_arguments(
         type=int,
         default=None,
         metavar='N',
-        help="Number of threads of dask and of plotting processes.",
+        help=f"Number of threads of dask and of plotting processes (default: {DEFAULT_NWORKERS}).",
     )
     parser.add_argument(
         '--hosts-cfg',
@@ -194,7 +197,7 @@ class StageRequest:
         Dataset keys to load, all of them if None.
     otypes : list of str or None
         Output types to compute and plot, all of them if None.
-    nworkers : int or None
+    nworkers : int
         Number of dask threads and plotting processes.
     """
 
@@ -204,7 +207,7 @@ class StageRequest:
     from_output: Path | None = None
     datasets: list | None = None
     otypes: list | None = None
-    nworkers: int | None = None
+    nworkers: int = DEFAULT_NWORKERS
 
     @property
     def first(self):
@@ -357,7 +360,7 @@ def get_stage_request(args: Namespace) -> StageRequest:
         from_output=from_output,
         datasets=datasets,
         otypes=otypes,
-        nworkers=nworkers,
+        nworkers=nworkers or DEFAULT_NWORKERS,
     )
 
 

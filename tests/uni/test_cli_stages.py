@@ -234,3 +234,16 @@ def test_hpc_only_plot(run_hpc_with, tmp_path):
     assert [stages for stages, _ in jobs] == ["plot"]
     assert jobs[0][1][jobs[0][1].index("--from-output") + 1] == str(outputs)
     assert final == ["/plots_mvprofiles.png"]
+
+
+@pytest.mark.parametrize(("cli", "nworkers"), [("", 4), ("-j 8", 8), ("--dask-nworkers 3", 3)])
+def test_nworkers_default(cli, nworkers):
+    import dask
+
+    from armoor.cli.io import configure_dask_scheduler
+
+    request = _request(cli, data=True)
+    assert request.nworkers == nworkers
+    with dask.config.set({}):
+        configure_dask_scheduler(request.kw_dask)
+        assert dask.config.get("num_workers") == nworkers
