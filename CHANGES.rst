@@ -28,6 +28,88 @@ New features
   ones from ssh. ``ke``/``mke`` (total current) are only compared when the
   reference provides a total current, so not against DUACS.
 
+- ``armoor-comp-*`` and ``armoor-data``: select the pipeline stages with
+  ``--only`` or ``--skip`` among ``load``, ``coloc`` (comparisons only),
+  ``output`` and ``plot`` (``comp`` stands for ``coloc,output``). A run that
+  does not start at ``load`` reads the ``--jsonfile`` written by the previous
+  stage, given with ``--from-load``, ``--from-coloc`` (new: the outputs can
+  now be computed from saved colocations) or ``--from-output``.
+  ``--datasets`` and ``--otypes`` restrict the datasets loaded and the output
+  types computed and plotted, and ``-j/--nworkers`` sets the dask threads and
+  plotting processes. With ``--hosts-cfg``, only the waves of the selected
+  stages are submitted, and the ``load_<dataset>.json`` files given with
+  ``--from-load`` are reused instead of loading these datasets again.
+
+- ``[hpc] mem`` and ``mem_<stage>`` (``mem_load``, ``mem_comp``, ...) request
+  the memory of the Slurm jobs (``#SBATCH --mem``); ``mem_<stage>`` takes
+  precedence. They are ignored, with a warning, by the other schedulers.
+
+Breaking changes
+----------------
+
+- Argo: the ``X_ADJUSTED`` variables are now always preferred to the raw
+  ones where defined (QC following the same choice). ``temp`` used to come
+  from the raw ``TEMP``, and ``pres`` from ``PRES`` or ``PRES_ADJUSTED``
+  depending on the Python hash seed, so that the same files gave a different
+  number of profiles from one run to the next.
+
+- After a radius horizontal colocation, the ``member`` dimension is now the
+  rank among the points matched at each time, instead of the union of the
+  points matched at any time (almost all NaN for Argo).
+
+- The ``timeseries`` outputs now store the member-averaged product in
+  ``prod/data``.
+
+- The CROCO decoded depth, the pressure computed from depth and the outputs
+  of the gsw functions (``ptemp``, ``pdens``, ``sndspeed``, ...) are now
+  float32 (below 1 mm on depth and 1e-3 dbar on pressure).
+
+- When a run stops before plotting (``--skip plot``, former
+  ``--filters-only``/``--coloc-only``), the NetCDF files are only written
+  when ``netcdf`` is in ``[outputs] fmt``, and listed in
+  ``<jsonfile>.netcdf.json``; ``--jsonfile`` holds the zarr paths for the
+  next stage.
+
+Deprecations
+------------
+
+- ``--filters-only``, ``--coloc-only``, ``--no-plot``, ``--plot-only``,
+  ``--input-json``, ``--load-only``, ``--input-zarrs`` and ``--dask-nworkers``
+  of ``armoor-comp-*`` and ``armoor-data`` are deprecated in favour of
+  ``--only``/``--skip``, ``--from-*`` and ``-j/--nworkers``. They still work,
+  hidden from the help, with a warning. ``--dask-processes``,
+  ``--dask-memorylimit``, ``--dask-dashboardaddress`` and
+  ``--dask-localdirectory`` are ignored.
+
+Performance
+-----------
+
+- Coloc: the product grid points never within the radius of a
+  time-dependent reference are dropped before the time interpolation (peak
+  memory of ~240 GB on an 80-level CROCO for comp_argo). The colocated
+  datasets are computed once before being split into ranges, instead of once
+  per written file, and the colocation files are written by 8 threads.
+
+- Outputs: the stores are written in parallel (at most 8 writes in flight),
+  the datatree metadata is consolidated only once, and the output types
+  holding the same data (``mvprofiles``/``mdiagts``/``diagdisp_sel``,
+  ``uvprofiles``/``udiagts``) are computed and written once, the others being
+  relative symbolic links. The coloc files are opened without the xarray
+  cache, so that the member-resolved product is no longer held in memory.
+
+- Load: the variables no metazone keeps are not staged, the staging goes to
+  ``$TMPDIR`` instead of ``/dev/shm`` when it does not fit in half of the
+  Slurm job memory, and the load outputs are chunked according to the way
+  the comparison reads them (new ``armoor.chunks`` module, ``chunk_type`` of
+  the comparison and data type classes).
+
+- CROCO and HYCOM files are read by whole time steps
+  (``armoor.chunks.read_chunks``), CMEMS and Sloop model files are combined
+  without being loaded, and the pressure is computed lazily.
+
+- Argo: the shallow-profile filter is vectorized and the files are decoded
+  in parallel above 50 files (~200 s -> ~18 s for 598 monthly files).
+
 Bug fixes
 ---------
 
@@ -35,6 +117,23 @@ Bug fixes
   SST/SSS) now gets the "clim" row of a depth-resolved climatology (e.g.
   WOA18 with ``vlevel``), from its shallowest level. It was missing, with
   the warning ``clim='woa18' configured but not resolved``.
+
+- ``mvprofiles``: the time steps and levels empty in ref or prod are dropped
+  from both, which failed with ``IndexError: index ... is out of bounds``.
+
+- HYCOM: ``u`` and ``v`` are now shifted onto the T-grid across the dask
+  chunk borders (e.g. column 1023 of ``u`` was wrong on the med grid).
+
+- Pressure: depths more than 5 m above the surface (e.g. CROCO land points)
+  give NaN with a warning instead of an error.
+
+- Load: the prefilter of trajectories and profiles combines the lat and lon
+  selections, the lon one overwrote the lat one.
+
+- HPC: the staging uses a private directory (a ``PermissionError`` occurred
+  when another user had left one on the node), cancelled Slurm sibling jobs
+  are really stopped with ``scancel`` and clean their staging directory, and
+  ``ncpus_comp``, ``ncpus_output`` and ``ncpus_plot`` are read as integers.
 
 v2026.10.0
 ==========
