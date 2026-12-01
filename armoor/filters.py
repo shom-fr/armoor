@@ -20,7 +20,6 @@ from armoor.interp import grid2loc, regrid
 # at `import armoor` time.
 
 
-R_terre = 6371
 logger = logging.getLogger(__name__)
 xr.set_options(keep_attrs=True)
 
