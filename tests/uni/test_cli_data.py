@@ -1,5 +1,5 @@
-"""End-to-end test for main_data_pipeline's HPC wave modes (load_only,
-input_zarrs, plot_only, no_plot), added alongside HPC support for
+"""End-to-end test for main_data_pipeline's partial runs, as run by the HPC
+waves (--only load, --from-load, --only plot, --skip plot), added alongside HPC support for
 armoor-data. Mirrors tests/uni/test_data_pipeline.py's real-sample setup."""
 import json
 
@@ -49,8 +49,9 @@ def data_cfg_files(tmp_path_factory):
 
 
 def test_load_only_writes_metazone_paths_json(data_cfg_files):
-    """--load-only (HPC Wave 0) loads a single dataset key for all
+    """--only load --datasets (HPC Wave 0) loads a single dataset key for all
     metazones and writes {metazone: [zarr_paths]}."""
+    from armoor.cli.io import StageRequest
     from armoor.cli.main import _init_heavy, main_data_pipeline
     _init_heavy()
 
@@ -62,8 +63,7 @@ def test_load_only_writes_metazone_paths_json(data_cfg_files):
     try:
         main_data_pipeline(
             cfgfile, metafile, ["datazone"], jsonfile,
-            ofilter=False, no_plot=True, plot_only=None, input_json=None,
-            kw_dask=(1, None, None), data_args={"tbound": None}, load_only="glo12",
+            StageRequest(("load",), datasets=["glo12"], nworkers=1), data_args={"tbound": None},
         )
     finally:
         os.chdir(cwd)
@@ -75,9 +75,10 @@ def test_load_only_writes_metazone_paths_json(data_cfg_files):
 
 
 def test_input_zarrs_skips_load_and_produces_output(data_cfg_files):
-    """--input-zarrs (HPC Wave 1) reuses a Wave-0 JSON instead of calling
+    """--only output --from-load (HPC Wave 1) reuses a Wave-0 JSON instead of calling
     load_datasets, and produces the same nested {otype: {mz: [paths]}}
-    shape as the normal pipeline with no_plot=True."""
+    shape as the normal pipeline without the plot stage."""
+    from armoor.cli.io import StageRequest
     from armoor.cli.main import _init_heavy, main_data_pipeline
     _init_heavy()
 
@@ -90,14 +91,12 @@ def test_input_zarrs_skips_load_and_produces_output(data_cfg_files):
     try:
         main_data_pipeline(
             cfgfile, metafile, ["datazone"], wave0_json,
-            ofilter=False, no_plot=True, plot_only=None, input_json=None,
-            kw_dask=(1, None, None), data_args={"tbound": None}, load_only="glo12",
+            StageRequest(("load",), datasets=["glo12"], nworkers=1), data_args={"tbound": None},
         )
         main_data_pipeline(
             cfgfile, metafile, ["datazone"], wave1_json,
-            ofilter=False, no_plot=True, plot_only=None, input_json=None,
-            kw_dask=(1, None, None), data_args={"tbound": None},
-            input_zarrs=[str(wave0_json)],
+            StageRequest(("output",), from_load=[str(wave0_json)], nworkers=1),
+            data_args={"tbound": None},
         )
     finally:
         os.chdir(cwd)
@@ -109,10 +108,11 @@ def test_input_zarrs_skips_load_and_produces_output(data_cfg_files):
 
 
 def test_plot_only_writes_png_paths(data_cfg_files):
-    """--plot-only (HPC Wave 3) reads a merged output JSON and renders
+    """--only plot --from-output (HPC Wave 3) reads a merged output JSON and renders
     plots, writing their paths to --jsonfile -- regression test for the
     bug where main_data() used to discard PlotOceanModel's return value,
     leaving --jsonfile unwritten for png-only outputs."""
+    from armoor.cli.io import StageRequest
     from armoor.cli.main import _init_heavy, main_data_pipeline
     _init_heavy()
 
@@ -125,13 +125,12 @@ def test_plot_only_writes_png_paths(data_cfg_files):
     try:
         main_data_pipeline(
             cfgfile, metafile, ["datazone"], wave1_json,
-            ofilter=False, no_plot=True, plot_only=None, input_json=None,
-            kw_dask=(1, None, None), data_args={"tbound": None},
+            StageRequest(("load", "output"), nworkers=1), data_args={"tbound": None},
         )
         main_data_pipeline(
             cfgfile, metafile, ["datazone"], plot_json,
-            ofilter=False, no_plot=False, plot_only="timeseries", input_json=wave1_json,
-            kw_dask=(1, None, None), data_args={"tbound": None},
+            StageRequest(("plot",), from_output=wave1_json, otypes=["timeseries"], nworkers=1),
+            data_args={"tbound": None},
         )
     finally:
         os.chdir(cwd)

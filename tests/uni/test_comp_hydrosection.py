@@ -68,6 +68,7 @@ def comp_hydrosection_run(tmp_path_factory, synth_model_files):
     """Run the real comp_hydrosection load->coloc->output pipeline once
     (module-scoped: the load+coloc stages take ~1 min against real data)
     and return the path to the produced "sections" output zarr."""
+    from armoor.cli.io import StageRequest
     from armoor.cli.main import main_comp, _init_heavy
     _init_heavy()
 
@@ -109,12 +110,7 @@ def comp_hydrosection_run(tmp_path_factory, synth_model_files):
             metazones=["hydro"],
             func_comp="comp_hydrosection",
             jsonfile=tmp_path / "out.json",
-            ofilter=False,
-            ocoloc=False,
-            no_plot=True,
-            plot_only=None,
-            input_json=None,
-            kw_dask=(1, None, None),
+            request=StageRequest(("load", "coloc", "output"), nworkers=1),
             comp_args={"tbound": None},
         )
         zarr_path = (
@@ -163,6 +159,7 @@ def comp_hydrosection_run_seasoar(tmp_path_factory, synth_model_files_seasoar):
     raw conductivity, no ready-made salinity -- exercises the
     conductivity-to-salinity oceanvars fallback end-to-end, not just the
     glider-decoding path already covered by `comp_hydrosection_run`."""
+    from armoor.cli.io import StageRequest
     from armoor.cli.main import main_comp, _init_heavy
     _init_heavy()
 
@@ -203,12 +200,7 @@ def comp_hydrosection_run_seasoar(tmp_path_factory, synth_model_files_seasoar):
             metazones=["hydro"],
             func_comp="comp_hydrosection",
             jsonfile=tmp_path / "out.json",
-            ofilter=False,
-            ocoloc=False,
-            no_plot=True,
-            plot_only=None,
-            input_json=None,
-            kw_dask=(1, None, None),
+            request=StageRequest(("load", "coloc", "output"), nworkers=1),
             comp_args={"tbound": None},
         )
         zarr_path = (

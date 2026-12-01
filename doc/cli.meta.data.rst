@@ -155,41 +155,44 @@ Pipeline control
 
 By default all stages run in sequence: *load (+ interpolation) → output →
 plot*. ``armoor-data`` has no colocation stage (unlike ``armoor-comp-*``).
-Each flag short-circuits the pipeline after the named stage:
+``--only`` or ``--skip`` select the stages to run; they must be
+consecutive. A run that does not start at *load* reads what the previous
+stage wrote in its ``--jsonfile``:
 
 .. list-table::
    :header-rows: 1
-   :widths: 30 70
+   :widths: 45 55
 
-   * - Flag
+   * - Example
      - Effect
-   * - ``--filters-only``
+   * - ``--only load``
      - Stop after loading (and interpolating).  Zarr files are written to
        ``data/interp/{metazone}/{data.name}/``.
-   * - ``--no-plot``
+   * - ``--skip plot``
      - Run load + output but skip the plot stage.
-   * - ``--plot-only OTYPE``
+   * - ``--skip load --from-load load.json``
+     - Reuse the loads of a previous run.
+   * - ``--only plot --from-output outputs.json --otypes OTYPE``
      - Regenerate plots for a single output type from existing zarr files.
-       Requires ``--input-json``.
+
+``--datasets KEY,...`` loads only some datasets of ``[data]`` and
+``--otypes OTYPE,...`` computes and plots only some output types of
+``[outputs]``. ``-j``/``--nworkers N`` sets the number of dask threads and
+of plotting processes.
+
+The former options ``--filters-only``, ``--no-plot``, ``--plot-only``,
+``--input-json``, ``--load-only``, ``--input-zarrs`` and ``--dask-*`` are
+deprecated: they still work, with a warning.
 
 HPC options
 -----------
 
 ``--hosts-cfg PATH``
     Path to a *woom* ``hosts.cfg`` file.  When provided, armoor submits
-    pipeline stages as Slurm/PBS jobs (Wave 0 → Wave 3) instead of running
-    them in the foreground -- same mechanism as ``armoor-comp-*``, minus the
-    colocation wave.  Walltimes/queue/cpu counts are configured via the
-    ``[hpc]`` section of ``data.ini`` above.
-
-``--load-only DATASET_KEY``
-    *Internal — used by HPC Wave 0 jobs.*  Load (and interpolate) a single
-    dataset for all metazones and write zarr paths to ``--jsonfile``.
-
-``--input-zarrs JSON,...``
-    *Internal — used by HPC Wave 1 jobs.*  Comma-separated list of
-    zarr-paths JSON files produced by Wave 0.  When provided, the load
-    stage is skipped.
+    the selected stages as Slurm/PBS jobs (Wave 0 → Wave 3) instead of
+    running them in the foreground -- same mechanism as ``armoor-comp-*``,
+    minus the colocation wave.  Walltimes/queue/cpu counts are configured
+    via the ``[hpc]`` section of ``data.ini`` above.
 
 
 .. argparse::

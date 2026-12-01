@@ -24,6 +24,7 @@ def comp_clim_run(tmp_path_factory):
     the path to the produced "timeseries" output zarr. The real
     cmems_glo12_[temp,sal].nc sample covers June/July 2026, which overlaps
     2 of the 3 available woa18 climatology months (05, 06, 07)."""
+    from armoor.cli.io import StageRequest
     from armoor.cli.main import main_comp, _init_heavy
     _init_heavy()
 
@@ -68,12 +69,7 @@ def comp_clim_run(tmp_path_factory):
             metazones=["climzone"],
             func_comp="comp_clim",
             jsonfile=tmp_path / "out.json",
-            ofilter=False,
-            ocoloc=False,
-            no_plot=True,
-            plot_only=None,
-            input_json=None,
-            kw_dask=(1, None, None),
+            request=StageRequest(("load", "coloc", "output"), nworkers=1),
             comp_args={"tbound": None},
         )
         zarr_path = (

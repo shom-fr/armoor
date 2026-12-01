@@ -15,6 +15,9 @@ before submitting the next:
 - Wave 4 (FINAL): in-process, writes the final user-facing JSON directly.
 
 Each wave waits for the previous one to finish before submitting the next.
+Only the waves of the requested stages run (``--only``/``--skip``, see
+`armoor.cli.io.get_stage_request`): each job runs its own stages with
+``--only`` and reads the JSON of the previous wave with ``--from-*``.
 
 Sub-job logs are consolidated into the main log by _log_completed_jobs()
 after each wave.
@@ -49,17 +52,16 @@ def run_hpc(
     metazones_list: list[str],
     func_comp: str,
     jsonfile: Path,
-    ofilter: bool,
-    ocoloc: bool,
-    comp_args: dict,
-    kw_dask: tuple,
+    request,
     original_argv: list[str],
     run_dir: Optional[Path] = None,
     ini_schema: Optional[str] = None,
     stage1_label: str = "comp",
-    input_zarrs: Optional[list[str]] = None,
 ) -> None:
-    """Run the armoor comp/data pipeline as HPC jobs, supervising all waves.
+    """Run the stages of a request as HPC jobs, supervising all waves.
+
+    Only the waves of the requested stages are submitted: Wave 0 for load,
+    Wave 1 and 2 for coloc and output, Wave 3 for plot.
 
     Parameters
     ----------
@@ -69,20 +71,15 @@ def run_hpc(
     metazones_list : list of str
     func_comp : str
     jsonfile : Path — final output JSON path
-    ofilter, ocoloc : bool — stage-only flags from original invocation
-        (ocoloc is unused when stage1_label != "comp"; armoor-data has no
-        colocation stage)
-    comp_args : dict — extra args (radius, qc, tbound, …)
-    kw_dask : tuple — dask args from original invocation
+    request : armoor.cli.io.StageRequest — stages to run and their inputs.
+        Load JSON files of ``request.from_load`` named ``load_<dataset>.json``
+        are reused instead of loading their dataset again.
     original_argv : list — sys.argv of the calling process
     run_dir : Path|None — working directory for job scripts and logs
     ini_schema : str — path to the .ini schema file (COMP_INI or DATA_INI)
     stage1_label : str — internal label for Wave 1 ("comp" for
         armoor-comp-\*, "output" for armoor-data), used for job/log names
         and to look up time_<label>/ncpus_<label> in the [hpc] section.
-    input_zarrs : list of str|None — --input-zarrs of the user: JSON files
-        of the loads of a previous run, reused instead of loading again the
-        datasets they belong to (see `_split_input_zarrs`).
     """
     from armoor import ArmoorError
 
@@ -93,17 +90,22 @@ def run_hpc(
     timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     workdir = Path.cwd()
     is_hpc = scheduler != "background"
+    stages = request.stages
+    mid_stages = [stage for stage in stages if stage in ("coloc", "output")]
 
     if run_dir is not None:
         run_dir = Path(run_dir)
     else:
         run_dir = workdir / f".armoor_hpc_{func_comp}_{timestamp}"
-        run_dir.mkdir(parents=True, exist_ok=True)
+    run_dir.mkdir(parents=True, exist_ok=True)
 
     # Delegate submission and status querying to woom for all modes.
     manager = host.get_jobmanager()
 
-    logger.info(f"HPC pipeline starting — scheduler={scheduler}, run_dir={run_dir}")
+    logger.info(
+        f"HPC pipeline starting — scheduler={scheduler}, stages={','.join(stages)}, "
+        f"run_dir={run_dir}"
+    )
 
     # Collects (wave_label, job_name, status_name) tuples for the final summary.
     all_records = []
@@ -112,119 +114,141 @@ def run_hpc(
         """Submit one job via woom's job manager."""
         return manager.submit(str(script), opts)
 
-    # ------------------------------------------------------------------
-    # Wave 0 : load jobs (1 per dataset, covering all metazones)
-    # ------------------------------------------------------------------
-    mz_str = ",".join(metazones_list)
-    dataset_keys = _get_dataset_keys(cfgfile, ini_schema)
-    keys_to_load, reused_jsons = _split_input_zarrs(dataset_keys, input_zarrs)
-    use_wave0 = len(keys_to_load) > 0
+    def _run_wave(jobs, wave_label):
+        """Wait for the jobs of a wave, abort the pipeline if one failed."""
+        if is_hpc:
+            failed, statuses = _wait_hpc_jobs(jobs, wave_label)
+            _log_completed_jobs(jobs, wave_label)
+            for job in jobs:
+                st = statuses.get(job)
+                all_records.append((wave_label, job.name, st.name if st else "COMPLETED"))
+            if failed:
+                raise ArmoorError(
+                    f"{wave_label} job(s) failed — aborting pipeline. "
+                    f"Check stderr files in {run_dir}."
+                )
+        else:
+            _wait_for_jobs(jobs)
+            _log_completed_jobs(jobs, wave_label)
+            for job in jobs:
+                all_records.append((wave_label, job.name, "COMPLETED"))
 
-    load_jsons = {}  # dataset_key → Path(json)
+    def _write_final(content):
+        with open(jsonfile, "w") as f:
+            json.dump(content, f, indent=4)
+        logger.info(f"Pipeline complete — run_dir: {run_dir}")
+        logger.info(f"Final JSON: {jsonfile}")
+
+    mz_str = ",".join(metazones_list)
     try:
-        if use_wave0:
+        # ------------------------------------------------------------------
+        # Wave 0 : load jobs (1 per dataset, covering all metazones)
+        # ------------------------------------------------------------------
+        load_jsons = _check_load_jsons(request.from_load)
+        if "load" in stages:
+            dataset_keys = request.datasets or _get_dataset_keys(cfgfile, ini_schema)
+            keys_to_load = _keys_to_load(dataset_keys, load_jsons)
             load_jobs = []
-            ncpus_load = hpc_cfg.get("ncpus_load", HPC_DEFAULTS["ncpus_load"])
             for dkey in keys_to_load:
                 subdir = run_dir / f"load_{dkey}"
                 subdir.mkdir(exist_ok=True)
                 load_json = run_dir / f"load_{dkey}.json"
-                load_jsons[dkey] = load_json
-                cmd = _build_load_cmd(original_argv, mz_str, dkey, load_json, n_workers=ncpus_load)
+                load_jsons.append(str(load_json))
+                cmd = _build_stage_cmd(
+                    original_argv,
+                    mz_str,
+                    ["load"],
+                    load_json,
+                    options={"--datasets": dkey},
+                    # Always the CPUs allocated to the job
+                    n_workers=_ncpus(hpc_cfg, "load"),
+                    override_workers=True,
+                )
                 script = _write_script(
                     subdir, cmd, workdir=workdir, mem=_mem(hpc_cfg, "load", scheduler)
                 )
                 job = _submit(script, _opts(hpc_cfg, "load", dkey, host=host, subdir=subdir))
                 load_jobs.append(job)
+            if load_jobs:
+                _run_wave(load_jobs, "Wave 0 (load)")
+            if request.last == "load":
+                merged = {}
+                for path in load_jsons:
+                    with open(path) as f:
+                        for mz, paths in json.load(f).items():
+                            merged.setdefault(mz, []).extend(paths)
+                _write_final(merged)
+                return
 
-            if is_hpc:
-                failed, statuses = _wait_hpc_jobs(load_jobs, "Wave 0 (load)")
-                _log_completed_jobs(load_jobs, "Wave 0 (load)")
-                for job in load_jobs:
-                    st = statuses.get(job)
-                    all_records.append(("Wave 0 (load)", job.name, st.name if st else "COMPLETED"))
-                if failed:
-                    raise ArmoorError(
-                        f"Wave 0 load job(s) failed — aborting pipeline. "
-                        f"Check stderr files in {run_dir}."
-                    )
+        # ------------------------------------------------------------------
+        # Wave 1 : coloc and/or output jobs (no plot), 1 per metazone
+        # Wave 2 : merge of their JSONs (in-process)
+        # ------------------------------------------------------------------
+        if mid_stages:
+            inputs = {}
+            if mid_stages[0] == "output" and func_comp != "data":
+                inputs["--from-coloc"] = str(Path(request.from_coloc).resolve())
             else:
-                _wait_for_jobs(load_jobs)
-                _log_completed_jobs(load_jobs, "Wave 0 (load)")
-                for job in load_jobs:
-                    all_records.append(("Wave 0 (load)", job.name, "COMPLETED"))
-
-        # ------------------------------------------------------------------
-        # Wave 1 : comp jobs (filter+coloc+output, no plot), 1 per metazone
-        # ------------------------------------------------------------------
-        comp_jobs = []
-        wave1_label = f"Wave 1 ({stage1_label})"
-        for mz in metazones_list:
-            subdir = run_dir / f"{stage1_label}_{mz}"
-            subdir.mkdir(exist_ok=True)
-            output_json = run_dir / f"output_{mz}.json"
-            # Each Wave 1 job receives all dataset JSONs; it picks its own
-            # metazone's zarr paths from each JSON at runtime.
-            all_jsons = reused_jsons + [str(load_jsons[dkey]) for dkey in keys_to_load]
-            extra_zarrs = ",".join(all_jsons) if all_jsons else None
-            cmd = _build_stage_cmd(
-                original_argv,
-                mz,
-                no_plot=True,
-                plot_only=None,
-                input_json=None,
-                output_json=output_json,
-                input_zarrs=extra_zarrs,
-                # Mostly waiting for I/O: never less than the default (4)
-                n_workers=max(4, _ncpus(hpc_cfg, stage1_label)) if is_hpc else None,
-            )
-            script = _write_script(
-                subdir, cmd, workdir=workdir, mem=_mem(hpc_cfg, stage1_label, scheduler)
-            )
-            job = _submit(script, _opts(hpc_cfg, stage1_label, mz, host=host, subdir=subdir))
-            comp_jobs.append(job)
-
-        if is_hpc:
-            failed, statuses = _wait_hpc_jobs(comp_jobs, wave1_label)
-            _log_completed_jobs(comp_jobs, wave1_label)
-            for job in comp_jobs:
-                st = statuses.get(job)
-                all_records.append((wave1_label, job.name, st.name if st else "COMPLETED"))
-            if failed:
-                raise ArmoorError(
-                    f"{wave1_label} job(s) failed — aborting pipeline. "
-                    f"Check stderr files in {run_dir}."
+                # Each job receives all the load JSONs and picks its own
+                # metazone's zarr paths from them at runtime.
+                inputs["--from-load"] = ",".join(load_jsons)
+            if request.otypes and "output" in mid_stages:
+                inputs["--otypes"] = ",".join(request.otypes)
+            last_mid = mid_stages[-1]
+            comp_jobs = []
+            stage_jsons = []
+            for mz in metazones_list:
+                subdir = run_dir / f"{stage1_label}_{mz}"
+                subdir.mkdir(exist_ok=True)
+                stage_json = run_dir / f"{last_mid}_{mz}.json"
+                stage_jsons.append(stage_json)
+                cmd = _build_stage_cmd(
+                    original_argv,
+                    mz,
+                    mid_stages,
+                    stage_json,
+                    options=inputs,
+                    # Mostly waiting for I/O: never less than the default (4)
+                    n_workers=max(4, _ncpus(hpc_cfg, stage1_label)) if is_hpc else None,
                 )
-        else:
-            _wait_for_jobs(comp_jobs)
-            _log_completed_jobs(comp_jobs, wave1_label)
-            for job in comp_jobs:
-                all_records.append((wave1_label, job.name, "COMPLETED"))
+                script = _write_script(
+                    subdir, cmd, workdir=workdir, mem=_mem(hpc_cfg, stage1_label, scheduler)
+                )
+                job = _submit(script, _opts(hpc_cfg, stage1_label, mz, host=host, subdir=subdir))
+                comp_jobs.append(job)
+            _run_wave(comp_jobs, f"Wave 1 ({stage1_label})")
 
-        # ------------------------------------------------------------------
-        # Wave 2 : merge — inline JSON merge (no HPC job needed)
-        # ------------------------------------------------------------------
-        output_jsons = [run_dir / f"output_{mz}.json" for mz in metazones_list]
-        merged_json = run_dir / "outputs_all.json"
-        merged = {}
-        for path in output_jsons:
-            if not path.exists():
-                logger.warning(f"Wave 2 merge: missing output JSON {path}")
-                continue
-            with open(path) as f:
-                d = json.load(f)
-            for otype, mz_dict in d.items():
-                merged.setdefault(otype, {}).update(mz_dict)
-        with open(merged_json, "w") as f:
-            json.dump(merged, f, indent=4)
-        logger.info(f"Wave 2 merge: {len(output_jsons)} JSONs -> {merged_json}")
-        all_records.append(("Wave 2 (merge)", "merge", "COMPLETED"))
+            merged = {}
+            for path in stage_jsons:
+                if not path.exists():
+                    logger.warning(f"Wave 2 merge: missing JSON {path}")
+                    continue
+                with open(path) as f:
+                    content = json.load(f)
+                if last_mid == "output":  # {otype: {mz: [paths]}}
+                    for otype, mz_dict in content.items():
+                        merged.setdefault(otype, {}).update(mz_dict)
+                else:  # coloc: {mz: {ref: {prod: [paths]}}}
+                    merged.update(content)
+            merged_json = run_dir / (
+                "outputs_all.json" if last_mid == "output" else "coloc_all.json"
+            )
+            with open(merged_json, "w") as f:
+                json.dump(merged, f, indent=4)
+            logger.info(f"Wave 2 merge: {len(stage_jsons)} JSONs -> {merged_json}")
+            all_records.append(("Wave 2 (merge)", "merge", "COMPLETED"))
+            if request.last == last_mid:
+                _write_final(merged)
+                return
+        else:
+            merged_json = Path(request.from_output).resolve()
 
         # ------------------------------------------------------------------
         # Wave 3 : plot jobs, 1 per otype
         # ------------------------------------------------------------------
         otypes = _get_otypes_from_cfg(cfgfile, ini_schema)
-        mz_str = ",".join(metazones_list)
+        if request.otypes:
+            otypes = [otype for otype in otypes if otype in request.otypes]
         plot_jobs = []
         plot_output_jsons = []
         for otype in otypes:
@@ -235,10 +259,9 @@ def run_hpc(
             cmd = _build_stage_cmd(
                 original_argv,
                 mz_str,
-                no_plot=False,
-                plot_only=otype,
-                input_json=merged_json,
-                output_json=plot_json,
+                ["plot"],
+                plot_json,
+                options={"--otypes": otype, "--from-output": str(merged_json)},
                 # One plotting process per CPU of the job
                 n_workers=_ncpus(hpc_cfg, "plot") if is_hpc else None,
             )
@@ -247,23 +270,7 @@ def run_hpc(
             )
             job = _submit(script, _opts(hpc_cfg, "plot", otype, host=host, subdir=subdir))
             plot_jobs.append(job)
-
-        if is_hpc:
-            failed, statuses = _wait_hpc_jobs(plot_jobs, "Wave 3 (plot)")
-            _log_completed_jobs(plot_jobs, "Wave 3 (plot)")
-            for job in plot_jobs:
-                st = statuses.get(job)
-                all_records.append(("Wave 3 (plot)", job.name, st.name if st else "COMPLETED"))
-            if failed:
-                raise ArmoorError(
-                    f"Wave 3 plot job(s) failed — aborting pipeline. "
-                    f"Check stderr files in {run_dir}."
-                )
-        else:
-            _wait_for_jobs(plot_jobs)
-            _log_completed_jobs(plot_jobs, "Wave 3 (plot)")
-            for job in plot_jobs:
-                all_records.append(("Wave 3 (plot)", job.name, "COMPLETED"))
+        _run_wave(plot_jobs, "Wave 3 (plot)")
 
         # ------------------------------------------------------------------
         # Wave 4 : finalize — write final user-facing JSON (runs in-process)
@@ -423,29 +430,83 @@ def _redirect_log_file_to_devnull(argv):
         argv.extend(["--log-file", "/dev/null"])
 
 
+# Options of the pipeline that the jobs set themselves, with a value or
+# without (see armoor.cli.io.add_comp_parser_arguments). --hosts-cfg is
+# removed so that the jobs never re-trigger the HPC orchestrator.
+_JOB_VALUE_OPTIONS = (
+    "--only",
+    "--skip",
+    "--from-load",
+    "--from-coloc",
+    "--from-output",
+    "--datasets",
+    "--otypes",
+    "--jsonfile",
+    "--hosts-cfg",
+    "--plot-only",
+    "--input-json",
+    "--input-zarrs",
+    "--load-only",
+)
+_JOB_FLAG_OPTIONS = ("--filters-only", "--coloc-only", "--no-plot")
+_WORKERS_OPTIONS = ("--nworkers", "-j", "--dask-nworkers")
+
+
+def _strip_options(argv, value_options, flag_options=()):
+    """Return `argv` without the given options, in the forms ``--opt value`` and ``--opt=value``."""
+    stripped = []
+    skip_next = False
+    for arg in argv:
+        if skip_next:
+            skip_next = False
+            continue
+        name = arg.split("=")[0] if isinstance(arg, str) else arg
+        if arg in flag_options:
+            continue
+        if name in value_options:
+            skip_next = "=" not in arg
+            continue
+        if (
+            "-j" in value_options
+            and isinstance(arg, str)
+            and arg.startswith("-j")
+            and arg[2:].isdigit()
+        ):
+            continue
+        stripped.append(arg)
+    return stripped
+
+
+def _has_option(argv, options):
+    """Whether one of `options` is set in `argv`."""
+    return any(
+        isinstance(arg, str)
+        and (arg.split("=")[0] in options or (arg.startswith("-j") and "-j" in options))
+        for arg in argv
+    )
+
+
 def _build_stage_cmd(
     original_argv,
     mz,
-    no_plot,
-    plot_only,
-    input_json,
+    stages,
     output_json,
-    input_zarrs=None,
+    options=None,
     n_workers=None,
+    override_workers=False,
 ):
-    """Reconstruct the CLI command for a sub-job.
+    """Reconstruct the CLI command of a job running some stages of the pipeline.
 
     Parameters
     ----------
     original_argv : list  — sys.argv from the orchestrator process
-    mz : str              — single metazone name (or comma-joined list for plot jobs)
-    no_plot : bool        — add --no-plot flag
-    plot_only : str|None  — otype for --plot-only, or None
-    input_json : Path|None
-    output_json : Path|None
-    input_zarrs : str|None — comma-separated JSON paths for Wave 1 (--input-zarrs)
-    n_workers : int|None — --dask-nworkers, unless already set by the user
-        (should match the CPUs allocated to the job)
+    mz : str              — single metazone name, or comma-joined list
+    stages : list of str  — stages of the job (``--only``)
+    output_json : Path    — JSON written by the job (``--jsonfile``)
+    options : dict|None   — other options of the job, e.g. ``{"--from-load": "a.json,b.json"}``
+    n_workers : int|None  — ``--nworkers`` of the job (the CPUs allocated to it)
+    override_workers : bool — replace the ``--nworkers`` of the user, else
+        only set it when the user did not
 
     Returns
     -------
@@ -459,183 +520,55 @@ def _build_stage_cmd(
     # argv[1]: replace metazones with the target metazone(s)
     argv[1] = mz
 
-    # Remove existing stage flags that we'll replace
-    for flag in ("--filters-only", "--coloc-only", "--no-plot"):
-        if flag in argv:
-            argv.remove(flag)
+    argv = _strip_options(argv, _JOB_VALUE_OPTIONS, _JOB_FLAG_OPTIONS)
+    if override_workers:
+        argv = _strip_options(argv, _WORKERS_OPTIONS)
 
-    # Remove --plot-only <value> if present
-    if "--plot-only" in argv:
-        i = argv.index("--plot-only")
-        argv.pop(i)  # flag
-        if i < len(argv):
-            argv.pop(i)  # value
-
-    # Remove --input-json <value> if present
-    if "--input-json" in argv:
-        i = argv.index("--input-json")
-        argv.pop(i)
-        if i < len(argv):
-            argv.pop(i)
-
-    # Remove existing --input-zarrs <value> if present
-    if "--input-zarrs" in argv:
-        i = argv.index("--input-zarrs")
-        argv.pop(i)
-        if i < len(argv):
-            argv.pop(i)
-
-    # Replace --jsonfile value (or add it)
-    if output_json is not None:
-        if "--jsonfile" in argv:
-            i = argv.index("--jsonfile")
-            argv[i + 1] = str(output_json)
-        else:
-            argv.extend(["--jsonfile", str(output_json)])
-    elif "--jsonfile" in argv:
-        # Remove it — plot-only jobs don't write a JSON
-        i = argv.index("--jsonfile")
-        argv.pop(i)
-        if i < len(argv):
-            argv.pop(i)
-
-    # Add stage flags
-    if no_plot:
-        argv.append("--no-plot")
-    if plot_only is not None:
-        argv.extend(["--plot-only", plot_only])
-    if input_json is not None:
-        argv.extend(["--input-json", str(input_json)])
-    if input_zarrs is not None:
-        argv.extend(["--input-zarrs", input_zarrs])
-    if n_workers is not None and not any(
-        arg.split("=")[0] == "--dask-nworkers" for arg in argv if isinstance(arg, str)
-    ):
-        argv.extend(["--dask-nworkers", str(n_workers)])
+    argv.extend(["--only", ",".join(stages), "--jsonfile", str(output_json)])
+    for option, value in (options or {}).items():
+        argv.extend([option, str(value)])
+    if n_workers is not None and not _has_option(argv, _WORKERS_OPTIONS):
+        argv.extend(["--nworkers", str(n_workers)])
 
     _redirect_log_file_to_devnull(argv)
     return argv
 
 
-# ---------------------------------------------------------------------------
-# Script writers
-# ---------------------------------------------------------------------------
+def _check_load_jsons(paths):
+    """Return the absolute paths of the load JSON files given with --from-load."""
+    from armoor import ArmoorError
+
+    load_jsons = [str(Path(path).resolve()) for path in paths or []]
+    for path in load_jsons:
+        if not Path(path).is_file():
+            raise ArmoorError(f"--from-load: file not found: {path}")
+    return load_jsons
 
 
-def _build_load_cmd(original_argv, mz_str, dataset_key, output_json, n_workers=None):
-    """Reconstruct the CLI command for a Wave 0 load job.
-
-    Parameters
-    ----------
-    original_argv : list  — sys.argv from the orchestrator process
-    mz_str : str          — comma-joined list of all metazones
-    dataset_key : str     — dataset key to load (--load-only value)
-    output_json : Path    — path where the {mz: [paths]} JSON will be written
-    n_workers : int|None  — override --dask-nworkers (should match ncpus_load)
-
-    Returns
-    -------
-    list of str — the reconstructed argument list
-    """
-    argv = list(original_argv)
-    argv[0] = str(Path(argv[0]).resolve())
-    argv[1] = mz_str
-
-    # Remove stage flags
-    for flag in ("--filters-only", "--coloc-only", "--no-plot"):
-        if flag in argv:
-            argv.remove(flag)
-
-    # Remove --hosts-cfg <value>: load jobs must never re-trigger the HPC
-    # orchestrator, and _detect_scheduler() adds ~30s of overhead for nothing.
-    if "--hosts-cfg" in argv:
-        i = argv.index("--hosts-cfg")
-        argv.pop(i)
-        if i < len(argv):
-            argv.pop(i)
-
-    # Remove --plot-only <value>
-    if "--plot-only" in argv:
-        i = argv.index("--plot-only")
-        argv.pop(i)
-        if i < len(argv):
-            argv.pop(i)
-
-    # Remove --input-json <value>
-    if "--input-json" in argv:
-        i = argv.index("--input-json")
-        argv.pop(i)
-        if i < len(argv):
-            argv.pop(i)
-
-    # Remove --input-zarrs <value>
-    if "--input-zarrs" in argv:
-        i = argv.index("--input-zarrs")
-        argv.pop(i)
-        if i < len(argv):
-            argv.pop(i)
-
-    # Remove --load-only <value>
-    if "--load-only" in argv:
-        i = argv.index("--load-only")
-        argv.pop(i)
-        if i < len(argv):
-            argv.pop(i)
-
-    # Replace --jsonfile
-    if "--jsonfile" in argv:
-        i = argv.index("--jsonfile")
-        argv[i + 1] = str(output_json)
-    else:
-        argv.extend(["--jsonfile", str(output_json)])
-
-    # Add --load-only
-    argv.extend(["--load-only", dataset_key])
-
-    # Override --dask-nworkers to match the CPUs allocated for this load job.
-    if n_workers is not None:
-        if "--dask-nworkers" in argv:
-            i = argv.index("--dask-nworkers")
-            argv[i + 1] = str(n_workers)
-        else:
-            argv.extend(["--dask-nworkers", str(n_workers)])
-
-    _redirect_log_file_to_devnull(argv)
-    return argv
-
-
-def _split_input_zarrs(dataset_keys, input_zarrs):
-    """Split the datasets between those to load and the loads to reuse.
-
-    A load JSON written by Wave 0 is named ``load_<dataset key>.json``: the
-    datasets whose JSON is given in `input_zarrs` are not loaded again.
+def _keys_to_load(dataset_keys, load_jsons):
+    """Return the datasets to load, those of no ``load_<key>.json`` in `load_jsons`.
 
     Parameters
     ----------
     dataset_keys : list of str
-        Keys of the [data] section.
-    input_zarrs : list of str or None
-        Load JSON files given by the user with --input-zarrs.
+        Keys of the datasets to load.
+    load_jsons : list of str
+        Load JSON files given with --from-load.
 
     Returns
     -------
-    keys_to_load : list of str
+    list of str
         Dataset keys to load in Wave 0, in the order of `dataset_keys`.
-    reused_jsons : list of str
-        Absolute paths of the given JSON files, all passed to Wave 1.
     """
-    reused_jsons = [str(Path(path).resolve()) for path in input_zarrs or []]
-    for path in reused_jsons:
-        if not Path(path).is_file():
-            from armoor import ArmoorError
-
-            raise ArmoorError(f"--input-zarrs: file not found: {path}")
-    reused_keys = {Path(path).stem.removeprefix("load_") for path in reused_jsons}
-    keys_to_load = [dkey for dkey in dataset_keys if dkey not in reused_keys]
+    reused_keys = {
+        Path(path).stem.removeprefix("load_")
+        for path in load_jsons
+        if Path(path).name.startswith("load_")
+    }
     for dkey in dataset_keys:
         if dkey in reused_keys:
-            logger.info(f"Dataset {dkey!r}: load reused from --input-zarrs")
-    return keys_to_load, reused_jsons
+            logger.info(f"Dataset {dkey!r}: load reused from --from-load")
+    return [dkey for dkey in dataset_keys if dkey not in reused_keys]
 
 
 def _mem(hpc_cfg, stage, scheduler):

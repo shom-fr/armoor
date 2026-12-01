@@ -474,12 +474,17 @@ def test_hpc_stage_workers():
 
     assert _ncpus({"ncpus_comp": 8, "ncpus": 2}, "comp") == 8
     assert _ncpus({"ncpus": 2}, "comp") == 2
-    args = ("MZ", True, None, None, None)
+    args = ("MZ", ["coloc", "output"], "out.json")
     cmd = _build_stage_cmd(["armoor-comp-argo", "MZ"], *args, n_workers=8)
-    assert cmd[cmd.index("--dask-nworkers") + 1] == "8"
-    cmd = _build_stage_cmd(["armoor-comp-argo", "MZ", "--dask-nworkers", "2"], *args, n_workers=8)
-    assert cmd.count("--dask-nworkers") == 1 and "8" not in cmd
-    assert "--dask-nworkers" not in _build_stage_cmd(["armoor-comp-argo", "MZ"], *args)
+    assert cmd[cmd.index("--nworkers") + 1] == "8"
+    for user in (["--nworkers", "2"], ["-j", "2"], ["--dask-nworkers", "2"], ["-j2"]):
+        cmd = _build_stage_cmd(["armoor-comp-argo", "MZ", *user], *args, n_workers=8)
+        assert "8" not in cmd
+    cmd = _build_stage_cmd(
+        ["armoor-comp-argo", "MZ", "-j", "2"], *args, n_workers=8, override_workers=True
+    )
+    assert "-j" not in cmd and cmd[cmd.index("--nworkers") + 1] == "8"
+    assert "--nworkers" not in _build_stage_cmd(["armoor-comp-argo", "MZ"], *args)
 
 
 @pytest.mark.parametrize(
@@ -573,9 +578,9 @@ class TestConcurrentWrites:
         assert state["max"] == 3
 
 
-def test_hpc_split_input_zarrs(tmp_path, monkeypatch):
+def test_hpc_keys_to_load(tmp_path, monkeypatch):
     """The datasets whose load JSON is given are not loaded again."""
-    from armoor.cli.hpc import _split_input_zarrs
+    from armoor.cli.hpc import _check_load_jsons, _keys_to_load
 
     monkeypatch.chdir(tmp_path)
     run = tmp_path / ".armoor_hpc_comp_argo_20261130T091206"
@@ -584,9 +589,10 @@ def test_hpc_split_input_zarrs(tmp_path, monkeypatch):
         (run / f"load_{key}.json").write_text("{}")
     given = [f"{run.name}/load_{key}.json" for key in ("croco1", "ARGO", "other")]
     keys = ["ARGO", "glo12", "croco1", "croco4"]
-    to_load, reused = _split_input_zarrs(keys, given)
-    assert to_load == ["glo12", "croco4"]
+    reused = _check_load_jsons(given)
     assert reused == [str(run / f"load_{key}.json") for key in ("croco1", "ARGO", "other")]
-    assert _split_input_zarrs(keys, None) == (keys, [])
+    assert _keys_to_load(keys, reused) == ["glo12", "croco4"]
+    assert _check_load_jsons(None) == []
+    assert _keys_to_load(keys, []) == keys
     with pytest.raises(ArmoorError, match="not found"):
-        _split_input_zarrs(keys, [f"{run.name}/load_glo12.json"])
+        _check_load_jsons([f"{run.name}/load_glo12.json"])

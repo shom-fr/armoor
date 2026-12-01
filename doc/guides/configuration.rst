@@ -145,6 +145,6 @@ Common pitfalls
   malformed ``.cfg`` surfaces as an ``ArmoorError`` (or occasionally a
   less friendly exception) once the corresponding executable actually
   starts parsing it. When iterating on a new config, narrow ``tbound`` to
-  a tiny window and/or use ``--filters-only``/``--coloc-only`` (see
+  a tiny window and/or use ``--only load``/``--only load,coloc`` (see
   :ref:`guide-executables`) to fail fast and inspect intermediate zarr
   output before running the full pipeline.

@@ -10,6 +10,7 @@ so that importing this module for argument-parser setup is fast.
 import logging
 from argparse import ArgumentParser, Namespace
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Optional
 
@@ -22,13 +23,36 @@ from armoor.cli.log import main_setup_logging
 logger = logging.getLogger(__name__)
 
 
+#: Stages of the armoor-comp-* pipelines, in their order of execution.
+COMP_STAGES = ("load", "coloc", "output", "plot")
+#: Stages of the armoor-data pipeline: no colocation.
+DATA_STAGES = ("load", "output", "plot")
+#: Shortcuts accepted by --only and --skip.
+STAGE_ALIASES = {"comp": ("coloc", "output")}
+
+# Options replaced by --only/--skip/--from-*/--datasets/--otypes/--nworkers.
+# Still accepted, hidden from the help, with a deprecation warning.
+_DEPRECATED_DASK_IGNORED = (
+    "dask_processes",
+    "dask_memorylimit",
+    "dask_dashboardaddress",
+    "dask_localdirectory",
+)
+
+
 def add_comp_parser_arguments(
     parser: ArgumentParser,
     default_level: str = "info",
     has_coloc: bool = True,
     default_jsonfile: str = 'ncs_{func_comp}.json',
 ) -> None:
-    """Add the arguments shared by every ``armoor-comp-*`` CLI to `parser`.
+    """Add the arguments shared by armoor-data and every ``armoor-comp-*`` CLI.
+
+    The pipeline runs the stages ``load``, ``coloc`` (comparisons only),
+    ``output`` and ``plot``, in this order. ``--only`` or ``--skip`` select
+    consecutive stages; the first selected stage after ``load`` reads what
+    the previous one wrote, given with ``--from-load``, ``--from-coloc`` or
+    ``--from-output``. See `get_stage_request`.
 
     Parameters
     ----------
@@ -36,12 +60,17 @@ def add_comp_parser_arguments(
     default_level : str
         Default ``--log-level``.
     has_coloc : bool
-        Whether to add ``--coloc-only`` (some comparisons have no separate
-        colocation stage).
+        Whether the pipeline has a colocation stage (False for armoor-data).
     default_jsonfile : str
         Default ``--jsonfile`` path template (``{func_comp}`` is filled in
         by the caller).
     """
+    from argparse import SUPPRESS
+
+    stages = COMP_STAGES if has_coloc else DATA_STAGES
+    stage_names = ", ".join(stages + (tuple(STAGE_ALIASES) if has_coloc else ()))
+    parser.set_defaults(_stages=stages)
+
     parser.add_argument('metazones', type=comma_separated, help="List of metazone to be processed.")
     parser.add_argument('cfgfile', type=Path, help="Path of the configuration file.")
     parser.add_argument(
@@ -53,37 +82,76 @@ def add_comp_parser_arguments(
     )
     add_tbound_parser_arguments(parser)
     parser.add_argument(
-        '--jsonfile', type=Path, help="Path of the output json file.", default=default_jsonfile
+        '--jsonfile',
+        type=Path,
+        default=default_jsonfile,
+        help="Path of the output json file. When the run stops before the plot stage, "
+        "it is the input of the next stage (see --from-*).",
     )
-    parser.add_argument(
-        '--filters-only',
-        action='store_true',
-        help="Use for exiting after filters processes.",
+
+    group = parser.add_argument_group("stages")
+    exclusive = group.add_mutually_exclusive_group()
+    exclusive.add_argument(
+        '--only',
+        type=comma_separated,
+        default=None,
+        metavar='STAGE,...',
+        help=f"Run only these consecutive stages, among: {stage_names}"
+        + (" (comp = coloc,output)." if has_coloc else "."),
+    )
+    exclusive.add_argument(
+        '--skip',
+        type=comma_separated,
+        default=None,
+        metavar='STAGE,...',
+        help="Run all the stages but these ones. The remaining ones must be consecutive.",
+    )
+    group.add_argument(
+        '--from-load',
+        type=comma_separated,
+        default=None,
+        metavar='JSON,...',
+        help="JSON files written by the load stage, for a run that skips it. "
+        "When the load stage runs, the datasets of the files named load_<dataset>.json "
+        "(written by the HPC load jobs) are not loaded again.",
     )
     if has_coloc:
-        parser.add_argument(
-            '--coloc-only',
-            action='store_true',
-            help="Use for exiting after colocation processes.",
+        group.add_argument(
+            '--from-coloc',
+            type=Path,
+            default=None,
+            metavar='JSON',
+            help="JSON file written by the coloc stage, for a run that starts at output.",
         )
-    stages = "filter+colocation+output" if has_coloc else "filter+output"
-    parser.add_argument(
-        '--no-plot',
-        action='store_true',
-        help=f"Run {stages} but skip the plot stage.",
-    )
-    parser.add_argument(
-        '--plot-only',
-        type=str,
-        default=None,
-        metavar='OTYPE',
-        help="Run only plots for this output type (requires --input-json).",
-    )
-    parser.add_argument(
-        '--input-json',
+    group.add_argument(
+        '--from-output',
         type=Path,
         default=None,
-        help="JSON file listing pre-computed output zarr paths (used with --plot-only).",
+        metavar='JSON',
+        help="JSON file written by the output stage, for a run that only plots.",
+    )
+    group.add_argument(
+        '--datasets',
+        type=comma_separated,
+        default=None,
+        metavar='KEY,...',
+        help="Load only these datasets of the [data] section.",
+    )
+    group.add_argument(
+        '--otypes',
+        type=comma_separated,
+        default=None,
+        metavar='OTYPE,...',
+        help="Compute and plot only these output types of the [outputs] section.",
+    )
+
+    parser.add_argument(
+        '-j',
+        '--nworkers',
+        type=int,
+        default=None,
+        metavar='N',
+        help="Number of threads of dask and of plotting processes.",
     )
     parser.add_argument(
         '--hosts-cfg',
@@ -93,24 +161,203 @@ def add_comp_parser_arguments(
         help="Path to a woom hosts.cfg file for HPC scheduler detection. "
         "If absent, armoor runs in background mode.",
     )
-    parser.add_argument(
-        '--load-only',
-        type=str,
-        default=None,
-        metavar='DATASET_KEY',
-        help="Load-only mode: load a single dataset key for all metazones "
-        "and write zarr paths to --jsonfile as {mz: [paths]}. "
-        "Used internally by HPC Wave 0 jobs.",
-    )
-    parser.add_argument(
-        '--input-zarrs',
-        type=comma_separated,
-        default=None,
-        metavar='JSON,...',
-        help="Comma-separated list of zarr-paths JSON files produced by Wave 0 load jobs. "
-        "When provided, load_datasets() is skipped. With --hosts-cfg, the "
-        "load_<dataset>.json files of a previous run are reused: Wave 0 only "
-        "loads the datasets without one.",
+
+    # Deprecated options, hidden from the help: see get_stage_request
+    parser.add_argument('--filters-only', action='store_true', help=SUPPRESS)
+    if has_coloc:
+        parser.add_argument('--coloc-only', action='store_true', help=SUPPRESS)
+    parser.add_argument('--no-plot', action='store_true', help=SUPPRESS)
+    parser.add_argument('--plot-only', default=None, help=SUPPRESS)
+    parser.add_argument('--input-json', type=Path, default=None, help=SUPPRESS)
+    parser.add_argument('--load-only', default=None, help=SUPPRESS)
+    parser.add_argument('--input-zarrs', type=comma_separated, default=None, help=SUPPRESS)
+    parser.add_argument('--dask-nworkers', type=int, default=None, help=SUPPRESS)
+    for name in _DEPRECATED_DASK_IGNORED:
+        parser.add_argument('--' + name.replace('_', '-'), default=None, help=SUPPRESS)
+
+
+@dataclass(frozen=True)
+class StageRequest:
+    """Stages of a pipeline run and their inputs, see `get_stage_request`.
+
+    Attributes
+    ----------
+    stages : tuple of str
+        Consecutive stages to run, in their order.
+    from_load : list of str or None
+        Load JSON files ``{metazone: [zarr]}``.
+    from_coloc : Path or None
+        Coloc JSON file ``{metazone: {ref: {prod: [zarr]}}}``.
+    from_output : Path or None
+        Output JSON file ``{otype: {metazone: [zarr]}}``.
+    datasets : list of str or None
+        Dataset keys to load, all of them if None.
+    otypes : list of str or None
+        Output types to compute and plot, all of them if None.
+    nworkers : int or None
+        Number of dask threads and plotting processes.
+    """
+
+    stages: tuple
+    from_load: list | None = None
+    from_coloc: Path | None = None
+    from_output: Path | None = None
+    datasets: list | None = None
+    otypes: list | None = None
+    nworkers: int | None = None
+
+    @property
+    def first(self):
+        """First stage to run."""
+        return self.stages[0]
+
+    @property
+    def last(self):
+        """Last stage to run."""
+        return self.stages[-1]
+
+    @property
+    def kw_dask(self):
+        """Dask arguments in the form of `get_dask_args`."""
+        return (self.nworkers, False, None, None, None)
+
+
+def _expand_stages(names, all_stages, option):
+    """Return the set of stages named in `names`, with the aliases expanded."""
+    stages = set()
+    for name in names:
+        if name in STAGE_ALIASES and set(STAGE_ALIASES[name]) <= set(all_stages):
+            stages.update(STAGE_ALIASES[name])
+        elif name in all_stages:
+            stages.add(name)
+        else:
+            raise ArmoorError(
+                f"{option}: unknown stage {name!r}, expected one of {', '.join(all_stages)}"
+            )
+    return stages
+
+
+def _deprecated(old, new):
+    logger.warning(f"{old} is deprecated, use {new} instead.")
+
+
+def get_stage_request(args: Namespace) -> StageRequest:
+    """Build the stages of a run from the parsed arguments.
+
+    The deprecated options are translated, with a warning:
+
+    ===================== =====================================
+    Deprecated            Replacement
+    ===================== =====================================
+    --filters-only        --only load
+    --coloc-only          --only load,coloc
+    --no-plot             --skip plot
+    --plot-only OTYPE     --only plot --otypes OTYPE
+    --input-json JSON     --from-output JSON
+    --load-only KEY       --only load --datasets KEY
+    --input-zarrs JSON,.. --from-load JSON,.. (and no load stage)
+    --dask-nworkers N     --nworkers N
+    ===================== =====================================
+
+    The other ``--dask-*`` options are ignored.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Arguments parsed by a parser set up with `add_comp_parser_arguments`.
+
+    Returns
+    -------
+    StageRequest
+
+    Raises
+    ------
+    ArmoorError
+        If the selected stages are not consecutive, if the input of the
+        first stage is missing, or if an option does not apply to them.
+    """
+    all_stages = args._stages
+    only, skip = args.only, args.skip
+    from_load, from_output = args.from_load, args.from_output
+    from_coloc = getattr(args, "from_coloc", None)
+    datasets, otypes, nworkers = args.datasets, args.otypes, args.nworkers
+
+    # Deprecated options
+    legacy_only = None
+    if args.filters_only:
+        _deprecated("--filters-only", "--only load")
+        legacy_only = ["load"]
+    if getattr(args, "coloc_only", False):
+        _deprecated("--coloc-only", "--only load,coloc")
+        legacy_only = ["load", "coloc"]
+    if args.load_only is not None:
+        _deprecated("--load-only", "--only load --datasets")
+        legacy_only, datasets = ["load"], [args.load_only]
+    if args.plot_only is not None:
+        _deprecated("--plot-only", "--only plot --otypes")
+        legacy_only, otypes = ["plot"], [args.plot_only]
+    if args.no_plot:
+        _deprecated("--no-plot", "--skip plot")
+        if skip is None and only is None and legacy_only is None:
+            skip = ["plot"]
+    if legacy_only is not None:
+        if only is not None or skip is not None:
+            raise ArmoorError("Deprecated stage options cannot be combined with --only or --skip.")
+        only = legacy_only
+    if args.input_json is not None:
+        _deprecated("--input-json", "--from-output")
+        from_output = from_output or args.input_json
+    if args.input_zarrs is not None:
+        _deprecated("--input-zarrs", "--from-load")
+        from_load = from_load or args.input_zarrs
+    if args.dask_nworkers is not None:
+        _deprecated("--dask-nworkers", "--nworkers")
+        nworkers = nworkers or args.dask_nworkers
+    for name in _DEPRECATED_DASK_IGNORED:
+        if getattr(args, name, None) is not None:
+            logger.warning(f"--{name.replace('_', '-')} is deprecated and ignored.")
+
+    # Stages: consecutive ones only
+    if only is not None:
+        selected = _expand_stages(only, all_stages, "--only")
+    elif skip is not None:
+        selected = set(all_stages) - _expand_stages(skip, all_stages, "--skip")
+    else:
+        selected = set(all_stages)
+    if args.input_zarrs is not None and len(selected) > 1:
+        # --input-zarrs always replaced the load stage
+        selected.discard("load")
+    stages = tuple(stage for stage in all_stages if stage in selected)
+    if not stages:
+        raise ArmoorError("No stage left to run.")
+    indices = [all_stages.index(stage) for stage in stages]
+    if indices != list(range(indices[0], indices[-1] + 1)):
+        raise ArmoorError(
+            f"The stages to run must be consecutive, got {', '.join(stages)} "
+            f"out of {', '.join(all_stages)}."
+        )
+
+    # Input of the first stage
+    previous = all_stages[indices[0] - 1] if indices[0] else None
+    given = {"load": from_load, "coloc": from_coloc, "output": from_output}
+    if previous is not None and not given[previous]:
+        raise ArmoorError(f"A run starting at the {stages[0]} stage needs --from-{previous}.")
+    for stage, value in given.items():
+        if value and stage != previous and not (stage == "load" and "load" in stages):
+            raise ArmoorError(f"--from-{stage} is useless when the run starts at {stages[0]}.")
+    if datasets is not None and "load" not in stages:
+        raise ArmoorError("--datasets needs the load stage.")
+    if otypes is not None and not {"output", "plot"} & set(stages):
+        raise ArmoorError("--otypes needs the output or plot stage.")
+
+    return StageRequest(
+        stages=stages,
+        from_load=from_load,
+        from_coloc=from_coloc,
+        from_output=from_output,
+        datasets=datasets,
+        otypes=otypes,
+        nworkers=nworkers,
     )
 
 

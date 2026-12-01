@@ -29,6 +29,7 @@ def comp_drifter_run(tmp_path_factory):
     pipeline once and return the path to the produced output zarr. cfg's
     otype=timeseries gets remapped internally to timeseries_drifter (see
     CompDrifter.otype_remap), landing at .../timeseries_drifter/None/all.zarr."""
+    from armoor.cli.io import StageRequest
     from armoor.cli.main import main_comp, _init_heavy
     _init_heavy()
 
@@ -70,12 +71,7 @@ def comp_drifter_run(tmp_path_factory):
             metazones=["driftzone"],
             func_comp="comp_drifter",
             jsonfile=tmp_path / "out.json",
-            ofilter=False,
-            ocoloc=False,
-            no_plot=True,
-            plot_only=None,
-            input_json=None,
-            kw_dask=(1, None, None),
+            request=StageRequest(("load", "coloc", "output"), nworkers=1),
             comp_args={"period_drift": "5d", "freq_drift": "1h", "tbound": None},
         )
         zarr_path = (
