@@ -589,6 +589,10 @@ def _get_available_ram():
 
 _SHM_DIR = Path("/dev/shm")  # nosec B108
 _SHM_MIN_FREE = 2 * 1024**3  # require at least 2 GB free in /dev/shm
+# Share of the Slurm job memory that /dev/shm staging may take: its files are
+# charged to the job cgroup, and the dask threads need the rest (~46 GB of RSS
+# for croco1 staging, 3D fields of 700x1200x80).
+_SHM_JOB_MEM_FRACTION = 0.5
 _RAM_LOAD_FRACTION = 0.50  # load into RAM if filtered data < 50 % of available RAM
 _STAGING_SPATIAL_CHUNK = 64  # rechunk non-time dims to this size before staging
 _STAGING_TIME_CHUNK = 10  # rechunk time to this size to reduce task count
@@ -627,6 +631,21 @@ _OUTPUT_COMPRESS_RATIO = 6.0  # zstd+BITSHUFFLE on ocean data: typically 5-8×
 _OUTPUT_SHM_MARGIN = 1.2  # require 20 % safety margin when staging output to /dev/shm
 
 
+def _job_memory_limit():
+    """Return the memory limit of the Slurm job in bytes, or None outside Slurm."""
+    try:
+        per_node = os.environ.get("SLURM_MEM_PER_NODE")
+        if per_node:
+            return int(per_node) * 1024**2
+        per_cpu = os.environ.get("SLURM_MEM_PER_CPU")
+        cpus = os.environ.get("SLURM_CPUS_ON_NODE")
+        if per_cpu and cpus:
+            return int(per_cpu) * int(cpus) * 1024**2
+    except ValueError:
+        pass
+    return None
+
+
 def _get_zarr_tmp_dir(needed_bytes=0):
     """Return best directory for temporary zarr files.
 
@@ -652,6 +671,17 @@ def _get_zarr_tmp_dir(needed_bytes=0):
         candidates.append(Path(tmpdir_env))
 
     for candidate in candidates:
+        if candidate == _SHM_DIR:
+            # Files in /dev/shm are charged to the job memory: past its limit,
+            # the kernel reclaims pages and the staging crawls.
+            job_mem = _job_memory_limit()
+            if job_mem and disk_bytes * 1.1 > job_mem * _SHM_JOB_MEM_FRACTION:
+                logger.info(
+                    f"{candidate} not used for zarr staging: estimated need "
+                    f"{disk_bytes / 1e9:.1f} GB compressed, more than "
+                    f"{_SHM_JOB_MEM_FRACTION:.0%} of the job memory ({job_mem / 1e9:.1f} GB)"
+                )
+                continue
         if candidate.exists():
             try:
                 free = shutil.disk_usage(candidate).free

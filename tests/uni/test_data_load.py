@@ -308,3 +308,30 @@ class TestStagingDirectory:
 
         assert staged[0] != staged[1]
         assert [p.name for p in tmp_path.iterdir()] == [leftover.name]
+
+
+@pytest.mark.parametrize(
+    "env, expected",
+    [
+        ({"SLURM_MEM_PER_NODE": "153600"}, "tmpdir"),  # 150G: 96 GB staging does not fit
+        ({"SLURM_MEM_PER_NODE": "256000"}, "shm"),  # 250G
+        ({"SLURM_MEM_PER_CPU": "2000", "SLURM_CPUS_ON_NODE": "128"}, "shm"),  # 250 GB
+        ({}, "shm"),  # outside Slurm
+    ],
+)
+def test_zarr_tmp_dir_fits_job_memory(tmp_path, monkeypatch, env, expected):
+    """/dev/shm is only used when the staging fits in the job memory."""
+    from armoor.data import load
+
+    dirs = {"shm": tmp_path / "shm", "tmpdir": tmp_path / "tmpdir"}
+    for path in dirs.values():
+        path.mkdir()
+    monkeypatch.setattr(load, "_SHM_DIR", dirs["shm"])
+    monkeypatch.setenv("TMPDIR", str(dirs["tmpdir"]))
+    for name in ("SLURM_MEM_PER_NODE", "SLURM_MEM_PER_CPU", "SLURM_CPUS_ON_NODE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(load.shutil, "disk_usage", lambda path: type("U", (), {"free": 10**15})())
+    needed = int(96.3e9 * load._STAGING_COMPRESS_RATIO)
+    assert load._get_zarr_tmp_dir(needed_bytes=needed) == dirs[expected]
