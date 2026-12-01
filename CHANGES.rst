@@ -189,6 +189,13 @@ Bug fixes
   selected differently: for a rectangle, they are now those of the southern
   and western edges, instead of the southern and eastern ones.
 
+- Viewer: the point, time series and section endpoints take the nearest grid
+  point in great circle distance (``xoa.core.geo.SphericalKDTree``), instead
+  of a distance in degrees of latitude and longitude, which favoured the
+  points along the meridians far from the equator and ignored the dateline.
+  The grid points with a NaN longitude or latitude are ignored. The distances
+  along a section come from ``xoa.geo.haversine``.
+
 Refactoring
 -----------
 
