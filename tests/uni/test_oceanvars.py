@@ -398,9 +398,9 @@ class TestOceanVars:
     def test_geos_intermediates_not_stored_and_computed_once(self):
         """ke_geos + mke_geos share one get_geos(ssh) call; nothing but the
         energies themselves lands in the dataset."""
-        from shoot.dyn import get_geos
+        from xoa.dyn import get_geos
 
-        with patch("shoot.dyn.get_geos", side_effect=get_geos) as mock_geos:
+        with patch("xoa.dyn.get_geos", side_effect=get_geos) as mock_geos:
             self.ds.oceanvars.sel_ke_geos()
             self.ds.oceanvars.sel_mke_geos()
         assert mock_geos.call_count == 1

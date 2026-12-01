@@ -16,7 +16,7 @@ New features
   (new ``armoor.oceanvars.OceanVars.sel_eke``,
   ``armoor.oceanvars.OceanVars.sel_ke``, ``armoor.oceanvars.OceanVars.sel_ke_geos``,
   ``armoor.oceanvars.OceanVars.sel_mke``, ``armoor.oceanvars.OceanVars.sel_mke_geos``
-  via the function ``get_geos`` from ``shoot``).
+  via the function ``get_geos`` from ``xoa.dyn``).
   sla is computed as the anomaly of ssh (for the model) or adt
   (for the satellite) over the colocated time steps within ``tbound``
   (``armoor.oceanvars.OceanVars.sel_sla``).
@@ -206,7 +206,9 @@ Refactoring
 - The divergence, relative vorticity and Okubo-Weiss parameter of
   ``ds.oceanvars`` are computed by ``xoa.dyn`` instead of ``shoot.dyn``, with
   the same values, so ``shoot`` and its ``argopy`` pin are no longer
-  dependencies. The ``eddy_shoot`` format is still read.
+  dependencies. The ``eddy_shoot`` format is still read. The geostrophic
+  currents behind ``ke_geos``, ``mke_geos`` and ``eke`` (``armoor-comp-alti``)
+  come from ``xoa.dyn.get_geos`` too.
 
 - The gaussian kernel of the ``tsmooth`` filter comes from
   ``xoa.filter.get_window_func``, with the same values.

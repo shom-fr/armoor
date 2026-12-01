@@ -212,7 +212,7 @@ def test_ref_duacs_products_are_ignored(comp_alti_run):
 def test_ref_energies_from_adt(comp_alti_run):
     """ke_geos, eke and mke_geos of the reference are consistent with the
     geostrophic currents computed from adt and sla."""
-    from shoot.dyn import get_geos
+    from xoa.dyn import get_geos
 
     ref = xr.concat(
         [xr.open_zarr(_coloc_dir(comp_alti_run) / f"ref_{day}.zarr") for day in DAYS],

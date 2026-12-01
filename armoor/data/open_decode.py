@@ -1001,7 +1001,7 @@ def open_decode_alti_satellite(path_files, fmt):
 
     # The product's own sla and geostrophic currents are dropped on purpose:
     # they are recomputed from adt (sla over the colocated period, currents
-    # with shoot's get_geos), exactly as for the models from their ssh, so
+    # with xoa's get_geos), exactly as for the models from their ssh, so
     # that sla/ke_geos/mke_geos/eke compare like with like.
     for v in [
         "sla",

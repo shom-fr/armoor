@@ -309,7 +309,7 @@ class OceanVars(MethodRegistry):
         intermediates of ke_geos/mke_geos/eke, which must not end up in the
         colocation files nor be compared themselves. They are cached on this
         accessor instead, so computing several energies from the same sea
-        level only calls `shoot.dyn.get_geos` once. The cache is keyed on the
+        level only calls `xoa.dyn.get_geos` once. The cache is keyed on the
         source's underlying array (not its Variable, which xarray re-wraps on
         every dataset assignment), so replacing the source invalidates it.
 
@@ -346,7 +346,7 @@ class OceanVars(MethodRegistry):
 
         logger.info(f"Compute {u_name} and {v_name} from {source}")
 
-        from shoot.dyn import get_geos
+        from xoa.dyn import get_geos
 
         u, v = get_geos(src)
 
