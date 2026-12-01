@@ -213,6 +213,10 @@ Refactoring
 - The gaussian kernel of the ``tsmooth`` filter comes from
   ``xoa.filter.get_window_func``, with the same values.
 
+- ``armoor.stats.rms`` and ``armoor.stats.crms`` (and so ``ds.stats.rmse``,
+  ``ds.stats.rmsec`` and the ``rmse`` and ``rmsec`` of the comparisons) are
+  computed by ``xoa.stats.rms``, with the same values and variable names.
+
 v2026.10.0
 ==========
 

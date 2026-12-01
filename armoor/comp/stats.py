@@ -203,9 +203,8 @@ class StatsComp:
         prod_mean = self.dsprod.mean(dim=dims)
         prod_std = self.dsprod.std(dim=dims)
         comp_bias = diff.mean(dim=dims)
-        comp_rmse = np.sqrt((diff**2).mean(dim=dims))
-        cdiff = (self.dsprod - prod_mean) - (self.dsref - ref_mean)
-        comp_rmsec = np.sqrt((cdiff**2).mean(dim=dims))
+        comp_rmse = stats.rms(self.dsprod, self.dsref, dims)
+        comp_rmsec = stats.rms(self.dsprod - prod_mean, self.dsref - ref_mean, dims)
         comp_corr = stats.corr(self.dsprod, self.dsref, dims)
 
         # Single dask.compute() call for all stats

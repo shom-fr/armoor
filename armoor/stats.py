@@ -126,7 +126,7 @@ def rms(dsprod, dsref, dim):
     xarray.Dataset
         Root mean square of the difference.
     """
-    return np.sqrt((diff(dsprod, dsref) ** 2).mean(dim=dim))
+    return _xoa_rms(dsprod, dsref, dim)
 
 
 def crms(dsprod, dsref, dim):
@@ -150,7 +150,22 @@ def crms(dsprod, dsref, dim):
     xarray.Dataset
         Centered root mean square difference.
     """
-    return np.sqrt((cdiff(dsprod, dsref, dim) ** 2).mean(dim=dim))
+    return _xoa_rms(dsprod - dsprod.mean(dim=dim), dsref - dsref.mean(dim=dim), dim)
+
+
+def _xoa_rms(dsprod, dsref, dim):
+    """Call :func:`xoa.stats.rms` on a data array or on each variable of a dataset
+
+    xoa names its result ``rms``: the names of the product are kept instead.
+    """
+    from xoa.stats import rms as xrms
+
+    if isinstance(dsprod, xr.Dataset):
+        names = [name for name in dsprod.data_vars if name in dsref.data_vars]
+        return xr.Dataset(
+            {name: xrms(dsprod[name], dsref[name], dim=dim).rename(name) for name in names}
+        )
+    return xrms(dsprod, dsref, dim=dim).rename(dsprod.name)
 
 
 def corr(dsprod, dsref, dim, min_count=3):
