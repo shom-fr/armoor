@@ -72,14 +72,13 @@ def _set_attrs(da, name=None, **attrs):
 def _convert(kind, *args, **kwargs):
     """Call :func:`xoa.thermdyn.convert_temp` or :func:`xoa.thermdyn.convert_sal`
 
-    The result keeps the floating point type of the converted array.
+    The result is float32, like the outputs of `_gsw_ufunc`: xoa computes in
+    float64 whatever the input type.
     """
     import xoa.thermdyn as xthermdyn
 
     out = getattr(xthermdyn, f"convert_{kind}")(*args, **kwargs)
-    if np.issubdtype(args[0].dtype, np.floating):
-        out = out.astype(args[0].dtype, copy=False)
-    return out
+    return out.astype(np.float32, copy=False)
 
 
 class OceanVars(MethodRegistry):
@@ -387,7 +386,7 @@ class OceanVars(MethodRegistry):
         """Select or compute potential temperature from the dataset.
 
         Falls back to computing it from in-situ temperature, salinity and
-        pressure via `gsw.conversions.pt0_from_t` when ``ptemp`` isn't
+        pressure via `xoa.thermdyn.convert_temp` when ``ptemp`` isn't
         already present.
 
         Returns
