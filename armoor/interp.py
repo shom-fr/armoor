@@ -221,8 +221,8 @@ def grid2loc(ds, coords: [(float, float)]):
     """Interpolate a dataset at specific coordinates.
 
     The variables on the horizontal grid are interpolated bilinearly with
-    :class:`xoa.interp.Interpolator`, chunk by chunk, so that the result
-    stays lazy with dask arrays.
+    :class:`xoa.interp.Interpolator`, which is lazy with dask arrays and
+    keeps their floating point type.
 
     Parameters
     ----------
@@ -261,14 +261,10 @@ def grid2loc(ds, coords: [(float, float)]):
     names = [name for name in dsi.data_vars if hdims <= set(dsi[name].dims)]
 
     interpolator = xinterp.Interpolator(_get_grid(dsi), loc.lon, loc.lat, "bilinear")
-    core = interpolator.core_interp
-    if not core.has_weights:
-        interpolator.compute_weights()
+    # One variable at a time, so that each keeps its own floating point type,
+    # and with its attributes, that xoa drops
     dso = xr.Dataset(
-        {
-            name: _apply_core(core.interp, dsi[name], core.src_grid["dims"], ["npts"])
-            for name in names
-        },
+        {name: interpolator.interp(dsi[name]).assign_attrs(dsi[name].attrs) for name in names},
         coords=loc.coords,
     )
     if depth_on_grid:
@@ -439,9 +435,9 @@ def regrid(dsi, dso, method="bilinear", weights_file=None) -> xr.Dataset:
 
     The coordinates on the x and y dimensions other than lon and lat (depth
     of the sigma levels...) are regridded too.
-    The result is lazy with dask arrays, which are regridded chunk by chunk
-    after their x and y dimensions are merged in a single chunk, and the
-    floating point types are kept.
+    The result is lazy with dask arrays, which :class:`xoa.regrid.Regridder`
+    regrids block by block after their x and y dimensions are merged in a
+    single chunk, and the floating point types are kept.
 
     Parameters
     ----------
@@ -497,65 +493,15 @@ def regrid(dsi, dso, method="bilinear", weights_file=None) -> xr.Dataset:
     dsin = dsi[vars2sub]
     if src_mask is not None:
         dsin = dsin.where(src_mask.variable)
+    # One variable at a time, so that each keeps its own floating point type
     dsio = xr.Dataset(
-        {name: _regrid_var(regridder, da) for name, da in dsin.data_vars.items()},
+        {name: regridder.regrid(da) for name, da in dsin.data_vars.items()},
         coords={"lon": regridder.ds_dst_grid["lon"], "lat": regridder.ds_dst_grid["lat"]},
     )
     if dst_mask is not None:
         dsio = dsio.where(dst_mask.variable)
 
     return dsio.set_coords(coords)
-
-
-def _regrid_var(regridder, da):
-    """Regrid a variable with the core regridder of a :class:`xoa.regrid.Regridder`.
-
-    :meth:`xoa.regrid.Regridder.regrid` loads dask arrays in memory, so the core
-    regridder is applied with :func:`_apply_core`.
-    """
-    core = regridder.core_regridder
-    return _apply_core(core.regrid, da, core.src_grid["dims"], core.dst_grid["dims"])
-
-
-def _apply_core(func, da, src_dims, dst_dims):
-    """Apply a core function of xoa that replaces the horizontal dimensions
-
-    :class:`xoa.regrid.Regridder` and :class:`xoa.interp.Interpolator` load dask
-    arrays in memory, so their core function is applied here chunk by chunk, after
-    the source dimensions are merged in a single chunk, and the result stays lazy.
-    It keeps the floating point type of the variable, while xoa computes in double
-    precision.
-
-    Parameters
-    ----------
-    func: callable
-        Core function, like ``core_regridder.regrid`` or ``core_interp.interp``,
-        that takes an array of shape ``(..., *src_shape)`` and returns an array of
-        shape ``(..., *dst_shape)``.
-    da: xr.DataArray
-    src_dims, dst_dims: list of str
-        Source and destination dimensions, which may have the same names.
-    """
-    src_dims, dst_dims = list(src_dims), list(dst_dims)
-    # The output sizes, from a single profile
-    dst_shape = func(np.zeros([da.sizes[dim] for dim in src_dims])).shape
-    # Temporary names, since the source and destination dimensions may be the same
-    tmp_dims = [f"_{dim}_dst" for dim in dst_dims]
-    dtype = da.dtype if np.issubdtype(da.dtype, np.floating) else np.dtype("f8")
-    if da.chunks is not None:
-        da = da.chunk(dict.fromkeys(src_dims, -1))
-    out = xr.apply_ufunc(
-        lambda arr: func(arr).astype(dtype, copy=False),
-        da,
-        input_core_dims=[src_dims],
-        output_core_dims=[tmp_dims],
-        exclude_dims=set(src_dims),
-        dask="parallelized",
-        output_dtypes=[dtype],
-        dask_gufunc_kwargs={"output_sizes": dict(zip(tmp_dims, dst_shape))},
-        keep_attrs=True,
-    )
-    return out.rename(dict(zip(tmp_dims, dst_dims)))
 
 
 def coarsen(
