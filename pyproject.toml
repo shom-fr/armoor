@@ -21,10 +21,9 @@ classifiers = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    # xoa comes from its develop branch until a release has the horizontal
-    # regridding (xoa.regrid.Regridder), then back to conda-forge
-    # (requirements.txt/environment.yml) -- woom has no conda-forge package,
-    # stays git-based.
+    # xoa is installed from its develop branch on GitHub, to follow its latest
+    # features before they are released on conda-forge. woom has no conda-forge
+    # package.
     "xoa @ git+https://github.com/shom-fr/xoa.git@develop",
     "woom @ git+https://github.com/shom-fr/woom.git",
     "python-gitlab",
