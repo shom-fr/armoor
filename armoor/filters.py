@@ -240,7 +240,7 @@ class ArmoorFilters:
 
         This method processes all data variables in the dataset that have a time dimension,
         applying the specified tidal filter to remove tidal signals from the data. The
-        filtering is performed using the xoa.filter.tidal_filter function.
+        filtering is performed using the xoa.tide.tidal_filter function.
 
         Parameters
         ----------
@@ -272,7 +272,7 @@ class ArmoorFilters:
         The method handles exceptions internally and logs warnings rather than raising
         errors, ensuring robustness when processing multiple variables.
         """
-        import xoa.filter as xfilter
+        import xoa.tide as xtide
 
         logger.info(f"Apply tidal filter: {filter_name}")
         # the coordinates that depend on time (depth...) are filtered too
@@ -282,7 +282,7 @@ class ArmoorFilters:
             dai = ds[vname]
             if "time" in dai.dims:
                 try:
-                    ds[vname] = xfilter.tidal_filter(dai, filter_name)
+                    ds[vname] = xtide.tidal_filter(dai, filter_name)
                 except Exception as e:
                     if errors == "raise":
                         raise
