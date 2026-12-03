@@ -22,7 +22,9 @@ import xoa.meta as xmeta
 from xoa.meta.general import MetaSpecs
 import xoa.geo as xgeo
 import xoa.sigma as xsigma
-from xoa.grid import dz2depth, shift
+import xoa.coords as xcoords
+from xoa.core import grid as cgrid
+from xoa.grid import dz2depth, map_along_dim
 
 from armoor.chunks import read_chunks
 from armoor import ROOTDIR, ArmoorError
@@ -1239,6 +1241,67 @@ def _dz2depth_lazy(dz, zdim, **kwargs):
     return xr.map_blocks(lambda block: dz2depth(block, zdim=zdim, **kwargs), dz, template=template)
 
 
+def _shift_lazily(da, dim):
+    """``xoa.grid.shift`` to the right or top along one dimension, lazily.
+
+    ``xoa.grid.shift`` reads dask arrays with ``.values`` (as documented):
+    its numba kernel is run here block by block with
+    :func:`xoa.grid.map_along_dim`, with a single chunk along `dim`. The
+    point ``i`` becomes the mean of the points ``i`` and ``i+1``, the last one
+    being replicated. The float coordinates along `dim` are moved the same
+    way, linearly extrapolated at the end, like with ``xoa.grid.shift``.
+
+    Parameters
+    ----------
+    da : xarray.DataArray
+    dim : str
+        Actual dimension name.
+
+    Returns
+    -------
+    xarray.DataArray
+    """
+    out = map_along_dim(cgrid.shift, da, dim, direction=1, mode="edge")
+    coords = {}
+    for name, coord in da.coords.items():
+        if dim in coord.dims and np.issubdtype(coord.dtype, np.floating):
+            bare = xr.DataArray(coord.data, dims=coord.dims)
+            lon = bool(xcoords.is_lon(coord))
+            moved = map_along_dim(
+                cgrid.shift, bare, dim, direction=1, mode="linear_extrap", lon=lon
+            )
+            coords[name] = moved.assign_attrs(coord.attrs)
+    return out.assign_coords(coords)
+
+
+def _hycom_faces_to_t(da, dim, loc):
+    """Interpolate a HYCOM field from the u or v points to the T points, lazily.
+
+    On the HYCOM C grid, the u (v) point ``i`` is the west (south) face of the
+    T point ``i``: the T value is the mean of the faces ``i`` and ``i+1``, the
+    last face being replicated, see `_shift_lazily`.
+
+    Parameters
+    ----------
+    da : xarray.DataArray
+        Field at the u or v points, on the dimensions of the T points.
+    dim : str
+        Generic name of the staggered dimension (``x`` for u, ``y`` for v),
+        resolved by xoa (e.g. ``x_u``).
+    loc : str
+        Staggered location (``u`` or ``v``), removed from the names like
+        ``xoa.reloc(u=False)``.
+
+    Returns
+    -------
+    xarray.DataArray
+    """
+    (dim,) = xmeta.get_meta_specs(da).parse_dims({dim: None}, da)
+    out = _shift_lazily(da, dim)
+    out.encoding = da.encoding.copy()
+    return out.xoa.reloc(**{loc: False})
+
+
 def open_decode_hycom(path_files):  # , chunk_size_time=1, chunk_size_xy=200):
     """
     Fast and memory-efficient HyCOM NetCDF reader.
@@ -1275,14 +1338,6 @@ def open_decode_hycom(path_files):  # , chunk_size_time=1, chunk_size_xy=200):
             ds = ds.drop_vars("bathy")
 
         return ds
-
-    def shift_u_block(d):
-        """Shift HYCOM "u" from its staggered grid onto the T-grid."""
-        return shift(d["u"], {"x": "right"}).xoa.reloc(u=False)
-
-    def shift_v_block(d):
-        """Shift HYCOM "v" from its staggered grid onto the T-grid."""
-        return shift(d["v"], {"y": "top"}).xoa.reloc(v=False)
 
     sorted_paths = sorted(map(str, path_files))
 
@@ -1402,12 +1457,13 @@ def open_decode_hycom(path_files):  # , chunk_size_time=1, chunk_size_xy=200):
     else:
         bathy = None
 
-    # Not block by block (map_blocks): the points along the chunk borders need
-    # their neighbours of the next chunk.
+    # Lazy, with a single chunk along the shifted dimension (not block by
+    # block with map_blocks: the points along the chunk borders need their
+    # neighbours of the next chunk).
     if "u" in ds:
-        ds["u"] = shift_u_block(ds)
+        ds["u"] = _hycom_faces_to_t(ds["u"], "x", "u")
     if "v" in ds:
-        ds["v"] = shift_v_block(ds)
+        ds["v"] = _hycom_faces_to_t(ds["v"], "y", "v")
     logger.info(f"  [timing] u/v shift:      {time.perf_counter() - _t:.1f}s")
     _t = time.perf_counter()
 
@@ -2024,6 +2080,57 @@ _CROCO_DROP_VARS = (
 )
 
 
+def _croco_faces_to_rho(da, face_dim, ref):
+    """Interpolate a CROCO field from the u or v points to the rho points, lazily.
+
+    The value at a rho point is the mean of the two faces of its cell, masked
+    where the model writes 0 or -999 (land). It stays a dask array: neither
+    the data nor the coordinates (e.g. the 4D sigma depth at the u points) are
+    loaded, see `_shift_lazily`.
+
+    Parameters
+    ----------
+    da : xarray.DataArray
+        Field at the u or v points, with the dimensions of `ref` in the same
+        order (time, z, y, x), before the boundary rho points are removed.
+    face_dim : str
+        Staggered dimension of `da` (``x_u`` or ``y_v``), one point longer
+        than the full rho dimension.
+    ref : xarray.DataArray
+        Field at the rho points, without its boundary points: its dimensions
+        and coordinates are given to the result.
+
+    Returns
+    -------
+    xarray.DataArray
+    """
+    if da.ndim != ref.ndim:
+        raise ArmoorError(f"Cannot locate {da.name} {da.dims} at the rho points {ref.dims}")
+    masked = da.reset_coords(drop=True)
+    masked = masked.where((masked != 0) & (masked != -999))
+    # Face k lies between the rho points k and k+1: the mean of the faces k
+    # and k+1 is at the rho point k+1, so it covers the inner rho points. The
+    # last one, replicated by the shift, is dropped.
+    mean = _shift_lazily(masked, face_dim).isel({face_dim: slice(None, -1)})
+    # The other dimensions are matched by position. Their names may differ
+    # (y_u for u), and they still hold the boundary rho points.
+    trim = {}
+    for dim, ref_dim in zip(mean.dims, ref.dims):
+        excess = mean.sizes[dim] - ref.sizes[ref_dim]
+        if excess == 2:
+            trim[dim] = slice(1, -1)
+        elif excess != 0:
+            raise ArmoorError(
+                f"Cannot locate {da.name} at the rho points: {dim} has {mean.sizes[dim]} "
+                f"points against {ref.sizes[ref_dim]} for {ref_dim}"
+            )
+    out = ref.copy(data=mean.isel(trim).data)
+    out.name = da.name
+    out.attrs = dict(da.attrs)
+    out.encoding = da.encoding.copy()
+    return out
+
+
 def _finalize_croco(ds):
     """Last decoding steps shared by the native and XIOS outputs of CROCO.
 
@@ -2292,18 +2399,13 @@ def open_decode_croco(path_file, fmt="croco"):
 
     ds = ds.isel(x_rho=slice(1, -1), y_rho=slice(1, -1))
 
+    # Lazy mean of the two faces of each rho cell: xoa.grid.shift reads the
+    # whole array with .values (and its 4D sigma depth coordinate), which
+    # exhausts the memory on a year of output.
     if "u" in ds.data_vars:
-        mask_u = (ds["u"] != 0) & (ds["u"] != -999)
-        u = ds["u"].where(mask_u, drop=False)
-        u.encoding = ds["u"].encoding.copy()
-        dau = shift(u, {"x_u": "right"}).isel(x_u=slice(None, -1)).xoa.reloc(u="rho")
-        ds["u"] = dau.assign_coords(**ds.ptemp.coords)
+        ds["u"] = _croco_faces_to_rho(ds["u"], "x_u", ds["ptemp"])
     if "v" in ds.data_vars:
-        mask_v = (ds["v"] != 0) & (ds["v"] != -999)
-        v = ds["v"].where(mask_v, drop=False)
-        v.encoding = ds["v"].encoding.copy()
-        dav = shift(v, {"y_v": "top"}).isel(y_v=slice(None, -1)).xoa.reloc(v="rho")
-        ds["v"] = dav.assign_coords(**ds.ptemp.coords)
+        ds["v"] = _croco_faces_to_rho(ds["v"], "y_v", ds["ptemp"])
     logger.info(f"  [timing] u/v shift:        {time.perf_counter() - _t:.1f}s")
     _t = time.perf_counter()
 
