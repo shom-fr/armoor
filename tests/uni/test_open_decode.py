@@ -23,6 +23,8 @@ from armoor.data.open_decode import (
     open_decode_sst_satellite,
     open_decode_alti_satellite,
     _broadcast_depth_lazily,
+    _croco_faces_to_rho,
+    _hycom_faces_to_t,
     _combine_model_files,
     open_decode_cmems_model,
     open_decode_hycom,
@@ -434,6 +436,27 @@ class TestOpenDecodeHycom:
         split = open_decode_hycom(paths)
         for name in ('u', 'v'):
             np.testing.assert_allclose(split[name].values, whole[name].values, equal_nan=True)
+
+    @pytest.mark.parametrize("dim, direction", [("x", "right"), ("y", "top")])
+    def test_hycom_faces_to_t_matches_xoa_shift_lazily(self, dim, direction):
+        """Same result as xoa.grid.shift (data and coordinates), without loading."""
+        from xoa.grid import shift
+
+        rng = np.random.default_rng(0)
+        data = rng.random((2, 3, 7, 9)).astype("float32")
+        data[..., 2, 3] = np.nan
+        lat = np.cumsum(rng.random((7, 9)), axis=0).astype("float32")
+        u = xr.DataArray(
+            data, dims=("time", "z", "y", "x"), coords={"lat": (("y", "x"), lat)}, name="u"
+        )
+        expected = shift(u, {dim: direction})
+        result = _hycom_faces_to_t(u.chunk({"time": 1, "y": 3, "x": 4}), dim, "u")
+
+        assert result.chunks is not None
+        assert result.lat.chunks is not None
+        assert result.dtype == np.float32
+        np.testing.assert_allclose(result.values, expected.values, rtol=1e-6, equal_nan=True)
+        np.testing.assert_allclose(result.lat.values, expected.lat.values, rtol=1e-6)
 
     def test_open_decode_hycom_duplicate_times(self, setup_test_data):
         """
@@ -867,6 +890,53 @@ class TestOpenDecodeCroco:
         
         # Angle should be removed after rotation
         assert 'angle' not in result
+
+    def test_croco_faces_to_rho_lazy_mean(self):
+        """u and v are the lazy means of the cell faces, at the inner rho points."""
+        nt, nz, ny, nx = 2, 3, 6, 8  # full rho grid
+        rng = np.random.default_rng(0)
+        ref = xr.DataArray(
+            da.zeros((nt, nz, ny - 2, nx - 2), chunks=1),
+            dims=("time", "z", "y_rho", "x_rho"),
+            coords={"depth": (("time", "z", "y_rho", "x_rho"), np.ones((nt, nz, ny - 2, nx - 2)))},
+            name="ptemp",
+        )
+        u_np = rng.random((nt, nz, ny, nx - 1)).astype("float32")
+        u_np[..., 2, 3] = 0  # land
+        v_np = rng.random((nt, nz, ny - 1, nx)).astype("float32")
+        # the 4D coordinate at the u points must not be loaded nor kept
+        z_u = xr.DataArray(da.ones(u_np.shape, chunks=1), dims=("time", "z", "y_u", "x_u"))
+        u = xr.DataArray(
+            da.from_array(u_np, chunks=1),
+            dims=("time", "z", "y_u", "x_u"),
+            coords={"z_u": z_u},
+            name="u",
+            attrs={"units": "m/s"},
+        )
+        v = xr.DataArray(da.from_array(v_np, chunks=1), dims=("time", "z", "y_v", "x_v"), name="v")
+
+        out_u = _croco_faces_to_rho(u, "x_u", ref)
+        out_v = _croco_faces_to_rho(v, "y_v", ref)
+
+        for out in (out_u, out_v):
+            assert out.dims == ref.dims
+            assert out.chunks is not None
+            assert "z_u" not in out.coords and "depth" in out.coords
+            assert out.dtype == np.float32
+        assert out_u.name == "u" and out_u.attrs["units"] == "m/s"
+        u_masked = np.where(u_np == 0, np.nan, u_np)
+        np.testing.assert_allclose(
+            out_u.values, 0.5 * (u_masked[..., 1:-1, :-1] + u_masked[..., 1:-1, 1:]), rtol=1e-6
+        )
+        np.testing.assert_allclose(
+            out_v.values, 0.5 * (v_np[..., :-1, 1:-1] + v_np[..., 1:, 1:-1]), rtol=1e-6
+        )
+
+    def test_croco_faces_to_rho_bad_shape(self):
+        ref = xr.DataArray(np.zeros((2, 4, 6)), dims=("z", "y_rho", "x_rho"))
+        u = xr.DataArray(np.ones((2, 9, 7)), dims=("z", "y_u", "x_u"), name="u")
+        with pytest.raises(ArmoorError):
+            _croco_faces_to_rho(u, "x_u", ref)
 
 
 # ============================================================================

@@ -12,7 +12,7 @@ The compared variables are ``ssh`` (model ``zos`` vs. DUACS ``adt``),
 ``sla`` (anomaly of ``ssh`` over the colocated window), ``ke_geos`` and
 ``eke`` (from geostrophic currents) and ``mke_geos`` (mean kinetic energy
 of the time-averaged geostrophic current). Geostrophic currents are
-recomputed the same way on both sides with ``shoot.dyn.get_geos``:
+recomputed the same way on both sides with ``xoa.dyn.get_geos``:
 DUACS ``sla``/``ugos``/``vgos`` are ignored, and ``ke``/``mke`` (total
 current) are dropped since altimetry has no total current.
 

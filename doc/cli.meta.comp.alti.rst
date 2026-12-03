@@ -58,8 +58,8 @@ carry a size-1 ``period`` dimension instead of ``time``, are saved in their own
 ``maps`` and ``diagdisp_glob`` outputs.
 
 Geostrophic energies are compared geostrophic against geostrophic, computed the
-same way on both sides: geostrophic currents are derived with ``get_geos`` from
-the library ``shoot``, from the model ssh and from the DUACS adt (and from
+same way on both sides: geostrophic currents are derived with
+``xoa.dyn.get_geos``, from the model ssh and from the DUACS adt (and from
 ``sla`` for ``eke``). The geostrophic currents provided by DUACS
 (``ugos``/``vgos``/``ugosa``/``vgosa``) are ignored. ``ke`` and ``mke`` (total current)
 are only compared when the reference provides a total current, which altimetry
