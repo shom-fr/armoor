@@ -479,7 +479,13 @@ class OceanVars(MethodRegistry):
         location = {name: self.ds[name] for name in ("lat", "lon") if name in self.ds}
         pres = self.sel_pres()
         if isinstance(pres, xr.DataArray) and "lat" in location:
-            location["z"] = _gsw_ufunc(gsw.z_from_p, pres, location["lat"])
+            # Heights, declared positive up: without it, xoa guesses the convention
+            # from the values, and a single positive height (a slightly negative
+            # pressure near the surface, as found in Argo profiles) makes it take all
+            # of them for depths and flip their sign
+            location["z"] = _gsw_ufunc(gsw.z_from_p, pres, location["lat"]).assign_attrs(
+                positive="up"
+            )
         return location
 
     def sel_pres(self):

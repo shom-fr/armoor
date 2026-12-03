@@ -433,3 +433,22 @@ class TestOceanVars:
         armoor.dispatch."""
         with pytest.raises(ArmoorError, match="Unknown ocean variable"):
             self.ds.oceanvars.sel('unknown_var')
+
+
+def test_ptemp_with_negative_surface_pressure():
+    """A slightly negative pressure, as in some Argo profiles, does not make xoa take the
+    heights for depths"""
+    ds = xr.Dataset(
+        {
+            "temp": ("z", [15.0, 14.0, 12.0, np.nan]),
+            "sal": ("z", [35.0, 35.1, 35.2, np.nan]),
+            "pres": ("z", [-0.5, 10.0, 100.0, np.nan]),
+        },
+        coords={"lat": 45.0, "lon": -5.0},
+    )
+    ptemp = OceanVars(ds).sel("ptemp")
+    assert np.isfinite(ptemp.values[:3]).all()
+    assert np.isnan(ptemp.values[3])
+    # Potential temperature at the surface is the in situ one
+    np.testing.assert_allclose(ptemp.values[0], 15.0, atol=1e-3)
+    assert ptemp.values[2] < 12.0
