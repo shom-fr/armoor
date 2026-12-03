@@ -847,6 +847,53 @@ def test_vinterp_extrap():
     np.testing.assert_allclose(out.temp.values.ravel(), [20.0, 17.0 + 7 / 9, 10.0])
 
 
+@pytest.mark.parametrize("chunked", [False, True])
+def test_vinterp_dataset_same_as_per_variable(chunked):
+    """Interpolating the whole dataset gives what the former loop on the variables gave
+
+    Each variable keeps its own floating point type and its attributes.
+    """
+    import xoa.regrid as xregrid
+
+    rng = np.random.default_rng(0)
+    ds = xr.Dataset(
+        {
+            "temp": (("time", "z", "x"), rng.random((2, 4, 3)).astype("f"), {"units": "degC"}),
+            "sal": (("time", "z", "x"), rng.random((2, 4, 3)), {"units": "PSU"}),
+            "ssh": (("time", "x"), rng.random((2, 3)).astype("f"), {"units": "m"}),
+        },
+        coords={
+            "time": pd.date_range("2023-01-01", periods=2),
+            "lon": ("x", [-5.0, -4.0, -3.0]),
+            "depth": (("z", "x"), np.tile([[0.0], [10.0], [50.0], [200.0]], (1, 3))),
+        },
+    )
+    if chunked:
+        ds = ds.chunk(time=1)
+    levels = xr.DataArray([0.0, 5.0, 30.0, 100.0, 300.0], dims="z", name="depth")
+
+    out = vinterp(ds, "depth", levels)
+
+    # Former implementation, one variable at a time
+    expected = xr.merge(
+        [
+            xregrid.regrid1d(ds[name], levels, method="linear", extrap="both", dim="z",
+                             coord_in_name="depth")
+            if "z" in ds[name].dims
+            else ds[name]
+            for name in ds.data_vars
+        ],
+        combine_attrs="drop_conflicts",
+    )
+    xr.testing.assert_identical(out.compute(), expected.compute())
+    assert out.temp.dtype == np.float32
+    assert out.sal.dtype == np.float64
+    assert out.ssh.dtype == np.float32
+    assert out.temp.attrs["units"] == "degC"
+    if chunked:
+        assert out.temp.chunks is not None
+
+
 def test_regrid_depth():
     """The depth on the x and y dimensions is regridded with the variables."""
     lon, lat = np.meshgrid(np.linspace(0, 4, 5), np.linspace(40, 43, 4))

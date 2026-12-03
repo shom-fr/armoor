@@ -609,21 +609,16 @@ def vinterp(ds, vname, vlevels, method="linear", extrap="both"):  # noqa: E501
     # (dask threads x numba threads) -- cap numba to 1 thread per task and
     # let dask own the parallelism instead.
     numba.set_num_threads(1)
-    das = []
-    for var in ds.data_vars:
-        if "z" in ds[var].dims:
-            da = xregrid.regrid1d(
-                ds[var],  # .chunk(dict(z=-1)),
-                vlevels,
-                method=method,
-                extrap=extrap,
-                dim="z",
-                coord_in_name=vname,
-            )
-        else:
-            da = ds[var]
-        das.append(da)
-    dsout = xr.merge(das, combine_attrs='drop_conflicts')
+    # With a dataset, regrid1d interpolates each variable on "z" on its own, so
+    # that it keeps its floating point type, and leaves the others as they are
+    dsout = xregrid.regrid1d(
+        ds,
+        vlevels,
+        method=method,
+        extrap=extrap,
+        dim="z",
+        coord_in_name=vname,
+    )
     if len(dsout.dims) == 1:
         dsout = dsout.set_xindex(vname)
     return dsout
