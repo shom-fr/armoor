@@ -491,6 +491,60 @@ def _process_metazone_from_union_zarr(zfile, mz_name, mz_param, dirout):
     return ncout
 
 
+def _available_cpus():
+    """CPUs the process may run on (those of the Slurm allocation), or all of them"""
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:  # not on Linux
+        return os.cpu_count() or 1
+
+
+def _xoa_parallel_for_tasks(ntasks):
+    """Context of the xoa ``parallel`` options for `ntasks` metazones computed at once.
+
+    The lazy functions of xoa, :func:`xoa.thermdyn.convert_temp` included,
+    run their dask blocks under a :class:`xoa.core.parallel.ParallelControl`,
+    which lets only ``num_workers`` blocks of the process compute at the same
+    time. The armoor CLIs set it to the number of dask workers (see
+    `armoor.cli.io.configure_xoa_parallel`), that is the threads of one
+    metazone. When several metazones are computed at the same time in threads,
+    they share this limit: it is raised here to the threads of all of them,
+    within the CPUs of the process. The number of kernels is still decided by
+    xoa (a single one with the numba workqueue threading layer).
+
+    Nothing is changed when the ``XOA_NUM_*`` environment variables are set,
+    when xoa chooses the number of workers itself, or for a single task.
+
+    Parameters
+    ----------
+    ntasks : int
+        Number of metazone tasks given to a single ``dask.compute``.
+
+    Returns
+    -------
+    context manager
+    """
+    import contextlib
+
+    import xoa
+
+    if ntasks <= 1 or any(name.startswith("XOA_NUM_") for name in os.environ):
+        return contextlib.nullcontext()
+    per_task = xoa.get_option("parallel", "num_workers")
+    if not per_task:
+        return contextlib.nullcontext()
+    ncpus = _available_cpus()
+    concurrent = min(ntasks, dask.config.get("num_workers", None) or ncpus)
+    total = min(per_task * concurrent, ncpus)
+    if total <= per_task:
+        return contextlib.nullcontext()
+    logger.info(
+        f"xoa parallel num_workers: {per_task} -> {total} "
+        f"({concurrent} metazone(s) at once, {ncpus} cpu(s))"
+    )
+    return xoa.set_options("parallel", num_workers=total)
+
+
 def process_all_combinations(inputs, metazones, dirout, max_workers=1):
     """Process all combinations with dask.delayed parallelism.
 
@@ -530,7 +584,8 @@ def process_all_combinations(inputs, metazones, dirout, max_workers=1):
                 delayed_results.append(dask.delayed(process_single_task)(task))
 
     if delayed_results:
-        ncouts = list(dask.compute(*delayed_results))
+        with _xoa_parallel_for_tasks(len(delayed_results)):
+            ncouts = list(dask.compute(*delayed_results))
     else:
         ncouts = []
     return ncouts
@@ -1038,7 +1093,8 @@ def _process_large_dataset_pipelined(dss, data_key, metazones, dirout):
 
         nc_paths_p2 = []
         if delayed_tasks:
-            nc_paths_p2 = list(dask.compute(*delayed_tasks, scheduler="threads"))
+            with _xoa_parallel_for_tasks(len(delayed_tasks)):
+                nc_paths_p2 = list(dask.compute(*delayed_tasks, scheduler="threads"))
         for nc in nc_paths_p2:
             if nc:
                 logger.info(f"Saved: {nc}")
