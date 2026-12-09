@@ -77,6 +77,21 @@ class TestGenerateOutputsPerType:
         assert ncouts == {}
 
 
+class TestProcessSortedGroupFailsLoudly:
+    """A group that cannot be processed must fail the run: it used to be
+    logged and dropped, leaving only a missing figure behind."""
+
+    def test_error_is_raised_with_context(self, tmp_path):
+        nc = tmp_path / "in.nc"
+        xr.Dataset({"ptemp": ("time", [1.0])}, coords={"time": [0]}).to_netcdf(nc)
+        processor = OutputProcessor()
+        with patch("armoor.data.output.get_datatrees", side_effect=ValueError("boom")):
+            with pytest.raises(ArmoorError, match="group g1 of output o1 .*mz1.*boom"):
+                processor._process_sorted_group(
+                    [nc], {}, {}, {"otype": "maps"}, "mz1", "o1", "g1", "p1", None
+                )
+
+
 class TestPrepareInterpolationParamsDoesNotCorruptMetazones:
     """Regression test for the mparams=None crash.
 

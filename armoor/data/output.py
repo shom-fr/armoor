@@ -1488,7 +1488,14 @@ class OutputProcessor:
 
         Returns
         -------
-        Path to generated output file, or None if failed
+        Path to generated output file
+
+        Raises
+        ------
+        ArmoorError
+            If the group cannot be processed. The error is not swallowed: a
+            broken output type must fail the run, not just leave a figure
+            missing.
         """
         # Load datasets
         dss = [xr.open_dataset(fin) for fin in fins_sorted]
@@ -1520,8 +1527,10 @@ class OutputProcessor:
             )
 
         except Exception as e:
-            logger.error(f"Failed to process sorted group {name_sort}: {e}")
-            return None
+            raise ArmoorError(
+                f"Failed to process the group {name_sort} of output {oname} "
+                f"({output.get('otype')}) for metazone {metazone} and product {prod_name}: {e}"
+            ) from e
 
     def _process_tree_dataset(
         self, dts0: List[Any], ds_name: str, concat_dim: List[str], output: Dict[str, Any]

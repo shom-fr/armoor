@@ -64,6 +64,11 @@ New features
 Breaking changes
 ----------------
 
+- ``armoor-data``: an output group that cannot be processed now fails the
+  output stage with an ``ArmoorError`` naming the output, the group, the
+  metazone and the product. It used to be logged and skipped, which only left
+  a figure missing and let the run, and the integration tests, succeed.
+
 - Argo: the ``X_ADJUSTED`` variables are now always preferred to the raw
   ones where defined (QC following the same choice). ``temp`` used to come
   from the raw ``TEMP``, and ``pres`` from ``PRES`` or ``PRES_ADJUSTED``
