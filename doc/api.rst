@@ -20,6 +20,7 @@ Package API
     armoor.io
     armoor.misc
     armoor.oceanvars
+    armoor.output_spec
     armoor.plot
     armoor.ranges
     armoor.stats

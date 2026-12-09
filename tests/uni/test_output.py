@@ -50,6 +50,7 @@ from armoor.comp.output import (
     DATA_TYPES,
     OutputProcessor,
 )
+from armoor.output_spec import OutputSpec
 
 
 # ---------------------------------------------------------------------------
@@ -258,11 +259,11 @@ class TestConcatenateDatasets:
         self.processor = OutputProcessor(func_comp="comp_sst")
 
     def test_all_none_returns_empty(self):
-        result = self.processor._concatenate_datasets([None, None], ["time"])
+        result = self.processor._concatenate_datasets([None, None], OutputSpec(concat_along=("time",)))
         assert result == {}
 
     def test_empty_list_returns_empty(self):
-        result = self.processor._concatenate_datasets([], ["time"])
+        result = self.processor._concatenate_datasets([], OutputSpec(concat_along=("time",)))
         assert result == {}
 
     def _make_tree(self, vrange_label=None, trange_label=None):
@@ -288,7 +289,7 @@ class TestConcatenateDatasets:
         ]
 
         with pytest.raises(ArmoorError, match="Multi-dataset concatenation not implemented"):
-            self.processor._concatenate_datasets(trees, concat_dim=None, output="maps")
+            self.processor._concatenate_datasets(trees, OutputSpec())
 
     def test_multiple_time_bins_without_fusion_strategy_raises(self):
         """Same gap, but triggered by trange_seq (temporal splitting) alone
@@ -303,25 +304,25 @@ class TestConcatenateDatasets:
         ]
 
         with pytest.raises(ArmoorError, match="Multi-dataset concatenation not implemented"):
-            self.processor._concatenate_datasets(trees, concat_dim=None, output="maps")
+            self.processor._concatenate_datasets(trees, OutputSpec())
 
     def test_uvprofiles_keeps_multiple_datasets_unfused(self):
-        """uvprofiles/udiagts are explicitly allowed to keep several
+        """Outputs with keep_unmerged (uvprofiles/udiagts/sections) may keep several
         per-bin datasets unfused (saved as separate numbered files)
         instead of hitting the "not implemented" error above."""
         trees = [self._make_tree(label) for label in ("10-1000", "10-100")]
 
-        result = self.processor._concatenate_datasets(trees, concat_dim=None, output="uvprofiles")
+        result = self.processor._concatenate_datasets(trees, OutputSpec(keep_unmerged=True))
 
         assert isinstance(result["mean"], list)
         assert len(result["mean"]) == 2
 
     def test_time_concat_dim_fuses_multiple_datasets(self):
-        """When the output declares concat=["time"], multiple datasets are
+        """When the output declares concat_along=("time",), multiple datasets are
         fused via _concatenate_time_datasets instead of raising."""
         trees = [self._make_tree(label) for label in ("10-1000", "10-100")]
 
-        result = self.processor._concatenate_datasets(trees, concat_dim=["time"], output="timeseries")
+        result = self.processor._concatenate_datasets(trees, OutputSpec(concat_along=("time",)))
 
         assert isinstance(result["mean"], xr.Dataset)
 
@@ -359,8 +360,9 @@ class TestProcessColocPairMemberData:
 
     def _run(self, output):
         computed = {dt: [] for dt in DATA_TYPES}
+        spec = OutputSpec(stats_over=("z",), member_mean_only=output == "timeseries")
         self.processor._process_coloc_pair(
-            self.ds_prod, self.ds_ref, self.mparams, {"stat": ["z"]}, output, computed
+            self.ds_prod, self.ds_ref, self.mparams, spec, output, computed
         )
         return computed["prod"][0]["data"].to_dataset()
 

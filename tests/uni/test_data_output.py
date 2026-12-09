@@ -17,6 +17,7 @@ import xarray as xr
 
 from armoor.__init__ import ArmoorError
 from armoor.data.datatype import DataEddies, DataMeteo, DataOceanModel
+from armoor.output_spec import OutputSpec
 from armoor.data.output import (
     OutputProcessor, get_datatrees, get_dim_stats,
     _merge_zless_into_shallowest, _merge_minmax_dicts,
@@ -88,7 +89,7 @@ class TestProcessSortedGroupFailsLoudly:
         with patch("armoor.data.output.get_datatrees", side_effect=ValueError("boom")):
             with pytest.raises(ArmoorError, match="group g1 of output o1 .*mz1.*boom"):
                 processor._process_sorted_group(
-                    [nc], {}, {}, {"otype": "maps"}, "mz1", "o1", "g1", "p1", None
+                    [nc], OutputSpec(), {}, {"otype": "maps"}, "mz1", "o1", "g1", "p1"
                 )
 
 
@@ -478,7 +479,7 @@ class TestGetDatatreesNoStatWhenNothingConfigured:
 
 
 class TestMapseriesOutputsParams:
-    """mapseries has no "stat" key at all (unlike "maps", which has one
+    """mapseries has no stats_over at all (unlike "maps", which has one
     that happens to reduce to an empty list when nothing is configured) --
     get_datatrees must build a DataTree with only a "data" child
     regardless of what's configured on the metazone, matching the "no
@@ -495,22 +496,22 @@ class TestMapseriesOutputsParams:
             attrs={"data_name": "model"},
         )
 
-    def test_no_stat_key_in_outputs_params(self):
-        oparams = DataOceanModel().outputs_params["mapseries"]
-        assert "stat" not in oparams
-        assert oparams["sort"] == ["time", "z"]
-        assert "concat" not in oparams
+    def test_no_stats_in_outputs_params(self):
+        spec = DataOceanModel().outputs_params["mapseries"]
+        assert spec.stats_over == ()
+        assert spec.split_by == ("time", "z")
+        assert spec.concat_along == ()
 
     def test_only_data_child_when_stat_is_absent(self):
-        """dim=None (oparams.get("stat") on a dict with no "stat" key)
+        """dim=None (an OutputSpec with no stats_over)
         short-circuits get_dim_stats before it even looks at mparams --
         unlike "maps"'s stat=["time","z"], which merely *reduces* to []
         for an unconfigured metazone (see
         TestGetDatatreesNoStatWhenNothingConfigured above)."""
         ds = self._make_ds()
-        oparams = DataOceanModel().outputs_params["mapseries"]
+        spec = DataOceanModel().outputs_params["mapseries"]
 
-        dts = get_datatrees([ds], oparams.get("stat"), mparams={})
+        dts = get_datatrees([ds], list(spec.stats_over) or None, mparams={})
 
         assert list(dts[0].keys()) == ["data"]
 

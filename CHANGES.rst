@@ -204,6 +204,21 @@ Bug fixes
 Refactoring
 -----------
 
+- The output types of ``armoor-comp-*`` and ``armoor-data`` are declared
+  with ``armoor.output_spec.OutputSpec`` instead of dictionaries:
+  ``outputs_params`` maps each otype to an ``OutputSpec(split_by=...,
+  concat_along=..., stats_over=..., include_period=..., requires=...,
+  conflicts=...)``. The former ``sort``, ``concat``, ``stat``, ``period``,
+  ``mparams_pro`` and ``mparams_con`` keys are renamed after what they do. A
+  misspelled parameter or an unsupported dimension raises an error at import,
+  and a ``Comparison`` or ``DataType`` subclass still declaring a dictionary is
+  refused when it is defined. The otypes handled by hard-coded lists now
+  declare it: ``per_profile`` (``uvprofiles``, ``udiagts``),
+  ``keep_unmerged`` (the same and ``sections``), ``member_mean_only``
+  (``timeseries``). ``comp_drifter`` no longer declares its parcels
+  preprocessing as a fake ``"preproc"`` output: ``Comparison.preproc`` is
+  called for every comparison and does nothing by default.
+
 - ``armoor.interp.grid2loc`` (and so ``grid2section``, the ``cloud`` colocation
   and ``armoor-interp-horizontal --cloud/--section``) interpolates with
   ``xoa.interp.Interpolator`` instead of ``xoa.regrid.grid2loc``, chunk by chunk:

@@ -16,6 +16,7 @@ from armoor.misc import optimize_for_low_swap, validate_metazone_params
 import armoor.ranges as ranges
 from armoor.data import INTERP_PARAMS_USER
 from armoor.data.datatype import get_data_type_by_name
+from armoor.output_spec import OutputSpec
 from armoor.data.interp import (
     process_time_interpolation,
     process_horizontal_interpolation,
@@ -552,7 +553,7 @@ class OutputProcessor:
         same color scale, instead of each computing its own from its own
         series alone.
 
-        mapseries's outputs_params has no mparams_pro/mparams_con, so
+        mapseries's OutputSpec has no requires/conflicts, so
         (climatology aside) every ocean-model-shaped source is eligible
         for any mapseries output regardless of its metazone config --
         pooling therefore doesn't need to re-run the full compatibility
@@ -1332,8 +1333,8 @@ class OutputProcessor:
         -------
         True if compatible, False otherwise
         """
-        oparams = outputs_params.get(output.get("otype"))
-        if not oparams:
+        spec = outputs_params.get(output.get("otype"))
+        if spec is None:
             logger.warning(f"Skip {output.get('otype')}: forbidden")
             return False
 
@@ -1346,24 +1347,9 @@ class OutputProcessor:
             logger.info(f"Skip mapseries for climatology source ({metazone})")
             return False
 
-        # Check required parameters
-        if oparams.get("mparams_pro"):
-            for dim, param in oparams.get("mparams_pro").items():
-                if not bool(set(param) & set(mparams.keys())):
-                    logger.info(
-                        f"{output} cannot be processed for {metazone} due to missing {param}"
-                    )
-                    return False
-
-        # Check conflicting parameters
-        if oparams.get("mparams_con"):
-            for dim, param in oparams.get("mparams_con").items():
-                if bool(set(param) & set(mparams.keys())):
-                    logger.info(
-                        f"{output} cannot be processed for {metazone} due to conflicting {param}"
-                    )
-                    return False
-
+        if reason := spec.check_mparams(mparams):
+            logger.info(f"{output} cannot be processed for {metazone}: {reason}")
+            return False
         return True
 
     def _process_output_type(
@@ -1404,13 +1390,10 @@ class OutputProcessor:
         -------
         List of generated output files
         """
-        oparams = outputs_params.get(output.get("otype"))
-        logger.info(f"Output parameters: {oparams}")
+        spec = outputs_params[output.get("otype")]
+        logger.info(f"Output specification: {spec}")
 
-        sort_dim = oparams.get("sort")
-        concat_dim = oparams.get("concat")
-
-        fins_dict_sorted = sort_ncs_by_suffix(fouts, sort_dim=sort_dim)
+        fins_dict_sorted = sort_ncs_by_suffix(fouts, sort_dim=spec.split_by)
 
         # One thread per sorted group, capped at --dask-nworkers and at the
         # number of groups (same pattern as grid2loc()/process_datasets()/
@@ -1428,14 +1411,13 @@ class OutputProcessor:
             logger.info(f"Processing sorted group: {name_sort}")
             return self._process_sorted_group(
                 fins_sorted,
-                oparams,
+                spec,
                 mparams,
                 output,
                 metazone,
                 oname,
                 name_sort,
                 prod_name,
-                concat_dim,
                 section_name=section_name,
             )
 
@@ -1447,16 +1429,15 @@ class OutputProcessor:
     def _process_sorted_group(
         self,
         fins_sorted: List[Path],
-        oparams: Dict[str, Any],
+        spec: OutputSpec,
         mparams: Dict[str, Any],
         output: Dict[str, Any],
         metazone: str,
         oname: str,
         name_sort: str,
         prod_name: str,
-        concat_dim: List[str],
         section_name: Optional[str] = None,
-    ) -> Optional[Path]:
+    ) -> Path:
         """
         Process a sorted group of files to create a single output.
 
@@ -1464,8 +1445,8 @@ class OutputProcessor:
         ----------
         fins_sorted
             Sorted list of input files
-        oparams
-            Output parameters
+        spec
+            Specification of the output type
         mparams
             Metazone parameters
         output
@@ -1479,8 +1460,6 @@ class OutputProcessor:
             Sorted group name
         prod_name
             Product name
-        concat_dim
-            Concatenation dimensions
         section_name
             Name of the section these files were interpolated onto, if
             any -- forwarded to `_save_datatree_output` as its own path
@@ -1502,13 +1481,13 @@ class OutputProcessor:
 
         try:
             # Get data trees with statistics
-            dts0 = get_datatrees(dss, oparams.get("stat"), mparams)
+            dts0 = get_datatrees(dss, list(spec.stats_over) or None, mparams)
             del dss
 
             # Process each dataset in the tree
             dsouts = {}
             for ds_name in dts0[0].keys():
-                ds = self._process_tree_dataset(dts0, ds_name, concat_dim, output)
+                ds = self._process_tree_dataset(dts0, ds_name, list(spec.concat_along), output)
                 self._attach_clim_range(ds, metazone, output)
                 self._attach_cbar_range(ds, metazone, output)
                 self._attach_series_range(ds, metazone, prod_name, output)

@@ -820,39 +820,31 @@ def is_period_file(nc):
     return bool(res["time"]) and res["time"].startswith("period_")
 
 
-def sort_ncs_by_suffix(ncs: List[str], sort_dim=["time", "z"]) -> Dict[str, List[str]]:
-    """Sort a list of NetCDF files by their suffix."""
+def sort_ncs_by_suffix(ncs: List[str], sort_dim=("time", "z")) -> Dict[str, List[str]]:
+    """Group files by the suffix of their time and/or vertical range
+
+    Parameters
+    ----------
+    ncs: list
+        File paths
+    sort_dim: sequence of {"time", "z"}, None
+        Range dimensions to group by. With none, all the files are in a
+        single group.
+
+    Returns
+    -------
+    dict
+        Files by group name: the time and/or vertical suffixes joined by "_",
+        or ``"None"`` when a file has none of them.
+    """
+    dims = set(sort_dim or ())
     ncouts = {}
     for nc in ncs:
         res = _range_info_from_staged(nc)
         if res is None:
             res = extract_suffix_from_filename(str(nc))
-
-        if sort_dim == ["time", "z"]:
-            if res.get("time") and res.get("z"):
-                suff = f"{res['time']}_{res['z']}"
-            elif not res.get("time") and res.get("z"):
-                suff = f"{res['z']}"
-            elif res.get("time") and not res.get("z"):
-                suff = f"{res['time']}"
-            else:
-                suff = "None"
-        elif sort_dim == ["z"]:
-            if res.get("z"):
-                suff = f"{res['z']}"
-            else:
-                suff = "None"
-        elif sort_dim == ["time"]:
-            if res.get("time"):
-                suff = f"{res['time']}"
-            else:
-                suff = "None"
-        else:
-            suff = "None"
-
-        if not ncouts.get(suff):
-            ncouts[suff] = []
-
-        ncouts[suff].append(nc)
+        parts = [res[dim] for dim in ("time", "z") if dim in dims and res.get(dim)]
+        suff = "_".join(f"{part}" for part in parts) or "None"
+        ncouts.setdefault(suff, []).append(nc)
 
     return ncouts

@@ -9,6 +9,7 @@ which solves the same shape of problem for ``armoor-comp-*``.
 
 from armoor import ArmoorError
 from armoor.chunks import MAP
+from armoor.output_spec import OutputSpec, check_outputs_params
 
 _REGISTRY = {}  # fmt string -> DataType instance
 _BY_NAME = {}  # DataType.name -> DataType instance
@@ -48,6 +49,7 @@ class DataType:
         None
         """
         super().__init_subclass__(**kwargs)
+        check_outputs_params(cls)
         if cls.name is not None:
             instance = cls()
             _BY_NAME[cls.name] = instance
@@ -93,17 +95,13 @@ class DataOceanModel(DataType):
     name = "ocean_model"
     fmts = ("hycom", "croco", "croco_xios", "cmems_model")
     outputs_params = {
-        "maps": {
-            "sort": ["time", "z"],
-            "stat": ["time", "z"],
-        },
-        "timeseries": {
-            "sort": ["z"],
-            "concat": ["time"],
-            "stat": ["time", "z", "y", "x"],
-            "output": "merge",
-        },
-        "vprofiles_sel": {
+        "maps": OutputSpec(split_by=("time", "z"), stats_over=("time", "z")),
+        "timeseries": OutputSpec(
+            split_by=("z",),
+            concat_along=("time",),
+            stats_over=("time", "z", "y", "x"),
+        ),
+        "vprofiles_sel": OutputSpec(
             # Vertical profiles, one figure per trange/time and/or
             # vrange/vlevel group -- works with or without cloud
             # (_mvprofiles overlays every point/member as its own line).
@@ -111,15 +109,11 @@ class DataOceanModel(DataType):
             # (no tfreq/trange_seq/vlevel/vrange at all) only has the
             # native-z fallback to split by, which isn't a real
             # "selection" -- use mvprofiles there instead.
-            "sort": ["time", "z"],
-            "mparams_pro": {
-                "selection": ["tfreq", "trange_seq", "vlevel", "vrange"],
-            },
-            "mparams_con": {
-                "vertical": ["vlevel"],
-            },
-        },
-        "mvprofiles": {
+            split_by=("time", "z"),
+            requires={"selection": ("tfreq", "trange_seq", "vlevel", "vrange")},
+            conflicts={"vertical": ("vlevel",)},
+        ),
+        "mvprofiles": OutputSpec(
             # Vertical profiles, every point/member overlaid on one figure
             # per variable, merged across the whole series -- works with
             # or without cloud. concat over both time and z (not just
@@ -128,33 +122,25 @@ class DataOceanModel(DataType):
             # into one full profile instead of 384 single-level slices;
             # _merge_z_group keeps vrange bins from being wrongly
             # duplicated along z.
-            "concat": ["time", "z"],
-            "output": "merge",
-            "mparams_con": {
-                "vertical": ["vlevel"],
-            },
-        },
-        "uvprofiles": {
+            concat_along=("time", "z"),
+            conflicts={"vertical": ("vlevel",)},
+        ),
+        "uvprofiles": OutputSpec(
             # Cloud vertical profiles, one figure per point in the cloud.
-            # concat (not sort) over both time and z -- see mvprofiles.
-            "concat": ["time", "z"],
-            "output": "merge",
-            "mparams_pro": {"horizontal": ["cloud"]},
-            "mparams_con": {
-                "vertical": ["vlevel"],
-            },
-        },
-        "diagts_sel": {
+            # concat (not split) over both time and z -- see mvprofiles.
+            concat_along=("time", "z"),
+            requires={"horizontal": ("cloud",)},
+            conflicts={"vertical": ("vlevel",)},
+        ),
+        "diagts_sel": OutputSpec(
             # Theta-saln diagram, one figure per trange/time and/or
             # vrange/vlevel group -- works with or without cloud
             # (_mdiagts stacks every point into "npt" regardless). Needs
             # an actual grouping param configured -- see vprofiles_sel.
-            "sort": ["time", "z"],
-            "mparams_pro": {
-                "selection": ["tfreq", "trange_seq", "vlevel", "vrange"],
-            },
-        },
-        "mdiagts": {
+            split_by=("time", "z"),
+            requires={"selection": ("tfreq", "trange_seq", "vlevel", "vrange")},
+        ),
+        "mdiagts": OutputSpec(
             # Theta-saln diagram merging every time/z group into one
             # dataset (no sort -> single group; concat over both dims) so
             # mdiagts() -- which stacks everything into a single "npt"
@@ -163,45 +149,32 @@ class DataOceanModel(DataType):
             # Works with or without cloud. vrange is allowed (like
             # mvprofiles): _merge_z_group recombines the NaN-masked bins
             # with combine_first, so the figure covers the selected depths.
-            "concat": ["time", "z"],
-            "output": "merge",
-            "mparams_con": {
-                "vertical": ["vlevel"],
-            },
-        },
-        "udiagts": {
+            concat_along=("time", "z"),
+            conflicts={"vertical": ("vlevel",)},
+        ),
+        "udiagts": OutputSpec(
             # Cloud theta-saln diagram, one figure per profile in the cloud.
-            "concat": ["time", "z"],
-            "output": "merge",
-            "mparams_pro": {
-                "horizontal": ["cloud"],
-            },
-            "mparams_con": {
-                "vertical": ["vlevel"],
-            },
-        },
-        "vsections": {
-            "concat": ["time", "z"],
-            "output": "merge",
-            "mparams_pro": {
-                "horizontal": ["section"],
-            },
-            "mparams_con": {
-                "vertical": ["vlevel"],
-            },
-        },
-        "mapseries": {
-            # One zarr per (time-bin, z) -- same "sort" as "maps", deliberately
-            # *not* concat=["time"]: one output file per plot keeps main_plot's
-            # one-task-per-zarr parallelism, instead of forcing an entire
-            # series' worth of frames through a single worker. No "stat" key
-            # -> every timestep gets its own frame, never aggregated. The
+            concat_along=("time", "z"),
+            requires={"horizontal": ("cloud",)},
+            conflicts={"vertical": ("vlevel",)},
+        ),
+        "vsections": OutputSpec(
+            concat_along=("time", "z"),
+            requires={"horizontal": ("section",)},
+            conflicts={"vertical": ("vlevel",)},
+        ),
+        "mapseries": OutputSpec(
+            # One zarr per (time-bin, z) -- same split_by as "maps", deliberately
+            # *not* concat_along=("time",): one output file per plot keeps
+            # main_plot's one-task-per-zarr parallelism, instead of forcing an
+            # entire series' worth of frames through a single worker. No
+            # stats_over -> every timestep gets its own frame, never aggregated. The
             # color scale is still fixed once over the whole series -- see
             # OutputProcessor._resolve_series_ranges, which pools it via a
             # pre-pass and attaches it as attrs, since a single zarr here no
             # longer holds the full series to compute it from directly.
-            "sort": ["time", "z"],
-        },
+            split_by=("time", "z"),
+        ),
     }
 
 
@@ -275,13 +248,13 @@ class DataEddies(DataType):
     data_vars = ["vmax_area", "vmax_radius"]
     forbidden_params = ["tfreq", "vlevel", "vrange", "cloud"]
     outputs_params = {
-        "pdf_eddies": {
+        "pdf_eddies": OutputSpec(
             # Eddy detections are obs-indexed (one row per detection), not
             # on a regular time/z grid -- concatenate along "obs" instead
-            # of the time/z-based stat/sort armoor.data.datatype.py's
-            # other types use. See armoor.diags.eddies.pdf.
-            "concat": ["obs"],
-        },
+            # of the time/z-based stats_over/split_by the other types of
+            # armoor.data.datatype use. See armoor.diags.eddies.pdf.
+            concat_along=("obs",),
+        ),
     }
 
 
