@@ -11,6 +11,7 @@ import pandas as pd
 import xarray as xr
 
 from armoor.__init__ import ArmoorError
+from armoor import stats as _stats
 from armoor.combine import combine
 from armoor.io import get_zarr_encoding, sort_ncs_by_suffix, write_datatree_to_zarr
 from armoor.misc import optimize_for_low_swap, validate_metazone_params
@@ -18,6 +19,7 @@ import armoor.ranges as ranges
 from armoor.data import INTERP_PARAMS_USER
 from armoor.data.datatype import DataType, get_data_type_by_name
 from armoor.output_spec import OutputSpec
+from armoor.interp import is_vinterp
 from armoor.data.interp import (
     process_time_interpolation,
     process_horizontal_interpolation,
@@ -195,7 +197,7 @@ def set_time_range(ds: xr.Dataset, time: str) -> xr.Dataset:
 
 
 def get_datatrees(
-    dsins: List[xr.Dataset], dim: Optional[List[str]], mparams: dict
+    dsins: List[xr.Dataset], dim: Optional[List[str]], mparams: dict, weighted: bool = False
 ) -> List[xr.DataTree]:
     """Build one `xr.DataTree` per dataset, with "data"/"mean"/"std" groups.
 
@@ -209,6 +211,11 @@ def get_datatrees(
         Metazone config parameters, used both to filter `dim` and to tag
         each "trange_seq"-configured tree with its own time range (see
         `set_time_range`).
+    weighted : bool
+        Weight the samples of mean/std by the size of their grid cell (see
+        `armoor.stats.cell_weights` and `DataType.stats_weighted`). The
+        vertical is not weighted when the dataset was regridded vertically
+        (see `armoor.interp.VINTERP_ATTR`).
 
     Returns
     -------
@@ -225,8 +232,10 @@ def get_datatrees(
         dt.update(xr.DataTree.from_dict({"data": ds}))
         dim = get_dim_stats(ds, dim, mparams)
         if dim:
-            dt.update(xr.DataTree.from_dict({"mean": ds.mean(dim=dim)}))
-            dt.update(xr.DataTree.from_dict({"std": ds.std(dim=dim)}))
+            # Not the layers of the model once regridded vertically (vlevel, vfreq)
+            kw = {"weighted": weighted, "vertical": not is_vinterp(ds)}
+            dt.update(xr.DataTree.from_dict({"mean": _stats.mean(ds, dim, **kw)}))
+            dt.update(xr.DataTree.from_dict({"std": _stats.std(ds, dim, **kw)}))
         xdim = {}
         if "trange_seq" in mparams:
             xdim.update({"time": ds.attrs["trange"]})
@@ -1496,7 +1505,8 @@ class OutputProcessor:
 
         try:
             # Get data trees with statistics
-            dts0 = get_datatrees(dss, list(spec.stats_over) or None, mparams)
+            weighted = data_type is not None and data_type.stats_weighted
+            dts0 = get_datatrees(dss, list(spec.stats_over) or None, mparams, weighted=weighted)
             del dss
 
             # Process each dataset in the tree

@@ -567,6 +567,16 @@ def coarsen(
 #: are with each other.
 _VERTICAL_COORD_CANDIDATES = ("depth", "dens", "pdens")
 
+#: Attribute set by `vinterp` on the datasets it regrids vertically, to the
+#: name of the vertical coordinate of the new levels. Their layers are then no
+#: longer the cells of a model grid (see `armoor.stats.cell_weights`).
+VINTERP_ATTR = "vinterp"
+
+
+def is_vinterp(ds):
+    """Whether a dataset has been regridded vertically by `vinterp`"""
+    return VINTERP_ATTR in ds.attrs
+
 
 def vinterp(ds, vname, vlevels, method="linear", extrap="both"):  # noqa: E501
     """Interpolate an xarray Dataset over specified vertical levels.
@@ -592,7 +602,8 @@ def vinterp(ds, vname, vlevels, method="linear", extrap="both"):  # noqa: E501
     Returns
     -------
     xr.Dataset
-        A new Dataset with variables interpolated to the specified vertical levels.
+        A new Dataset with variables interpolated to the specified vertical
+        levels, with the `VINTERP_ATTR` attribute.
     """
     for candidate in _VERTICAL_COORD_CANDIDATES:
         if candidate != vname and candidate in ds.coords:
@@ -621,4 +632,5 @@ def vinterp(ds, vname, vlevels, method="linear", extrap="both"):  # noqa: E501
     )
     if len(dsout.dims) == 1:
         dsout = dsout.set_xindex(vname)
+    dsout.attrs[VINTERP_ATTR] = vname
     return dsout

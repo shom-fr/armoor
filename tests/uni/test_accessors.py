@@ -363,6 +363,16 @@ class TestStatsAccessor:
         expected = float(ds_prod.stats.corr(ds_ref, dim="time")["a"])
         assert float(dtcomps["corr"]["a"]) == pytest.approx(expected)
 
+    def test_compare_common_mask(self, ds_prod, ds_ref):
+        """prod and ref mean/std use the samples valid in both of them"""
+        ds_ref = ds_ref.copy(deep=True)
+        ds_ref["a"][0] = np.nan
+        dtprod, dtref, _ = ds_prod.stats.compare(
+            ds_ref, dims=["time"], mparams={"trange_seq": True}
+        )
+        assert float(dtprod["mean"]["a"]) == pytest.approx(float(ds_prod["a"][1:].mean()))
+        assert float(dtref["mean"]["a"]) == pytest.approx(float(ds_ref["a"][1:].mean()))
+
     def test_chaining_with_plot(self, ds_prod):
         """stats result can be passed to .plot (accessor is present)."""
         mean_ds = ds_prod.stats.mean(dim="time")

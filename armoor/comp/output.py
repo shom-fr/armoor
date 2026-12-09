@@ -623,7 +623,12 @@ class OutputProcessor:
         # Compute statistics and comparisons
         keep_member_data = not spec.member_mean_only
         dt_prod, dt_ref, dt_comps = StatsComp(
-            mparams, ds_prod, ds_ref, stats, keep_member_data=keep_member_data
+            mparams,
+            ds_prod,
+            ds_ref,
+            stats,
+            keep_member_data=keep_member_data,
+            weighted=self.comparison.stats_weighted,
         ).compute()
         dt_comps = self.comparison.compute_comparison(dt_comps, ds_ref, ds_prod, output)
         if closest_ds is not None:

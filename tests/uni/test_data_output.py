@@ -485,6 +485,60 @@ class TestGetDatatreesNoStatWhenNothingConfigured:
         assert get_dim_stats(ds, None, mparams={}) is None
 
 
+class TestGetDatatreesWeighted:
+    """Model outputs (DataType.stats_weighted) weight mean/std by the grid
+    cell sizes, gridded observations do not."""
+
+    def _make_ds(self):
+        return xr.Dataset(
+            {"temp": (["time", "y", "x"], np.random.default_rng(0).random((2, 3, 2)))},
+            coords={
+                "time": pd.date_range("2024-01-01", periods=2),
+                "lat": ("y", [0.0, 40.0, 80.0]),
+                "lon": ("x", [0.0, 1.0]),
+            },
+            attrs={"data_name": "glo12"},
+        )
+
+    def test_unweighted_by_default(self):
+        ds = self._make_ds()
+        dts = get_datatrees([ds], ["y", "x"], mparams={})
+        xr.testing.assert_allclose(dts[0]["mean"].to_dataset(), ds.mean(["y", "x"]))
+
+    def test_weighted_by_cell_area(self):
+        ds = self._make_ds()
+        dts = get_datatrees([ds], ["y", "x"], mparams={}, weighted=True)
+        w = np.cos(np.deg2rad(ds.lat)).broadcast_like(ds.temp)
+        expected = (ds.temp * w).sum(["y", "x"]) / w.sum(["y", "x"])
+        np.testing.assert_allclose(dts[0]["mean"]["temp"], expected, rtol=1e-2)
+
+    def _make_ds_z(self):
+        return xr.Dataset(
+            {"temp": (["time", "z"], np.random.default_rng(0).random((2, 3)))},
+            coords={"time": pd.date_range("2024-01-01", periods=2), "depth": ("z", [0.0, 10.0, 50.0])},
+            attrs={"data_name": "glo12", "trange": "[2024-01-01T00:00:00_2024-01-03T00:00:00["},
+        )
+
+    def test_native_levels_weighted(self):
+        ds = self._make_ds_z()
+        dts = get_datatrees([ds], ["time", "z"], mparams={"vrange": {}, "trange_seq": {"tfreq": "1D"}}, weighted=True)
+        w = xr.DataArray([10.0, 25.0, 40.0], dims="z")
+        expected = float((ds.temp * w).sum() / (2 * w.sum()))
+        assert dts[0]["mean"]["temp"].item() == pytest.approx(expected)
+
+    def test_regridded_levels_not_weighted(self):
+        ds = self._make_ds_z().assign_attrs(vinterp="depth")
+        dts = get_datatrees([ds], ["time", "z"], mparams={"vrange": {}, "trange_seq": {"tfreq": "1D"}}, weighted=True)
+        assert dts[0]["mean"]["temp"].item() == pytest.approx(float(ds.temp.mean()))
+
+    def test_model_types_are_weighted(self):
+        from armoor.data.datatype import get_data_type_by_name
+
+        assert get_data_type_by_name("ocean_model").stats_weighted
+        for name in ("sst_satellite", "woa18", "bobyclim", "eddies"):
+            assert not get_data_type_by_name(name).stats_weighted
+
+
 class TestMapseriesOutputsParams:
     """mapseries has no stats_over at all (unlike "maps", which has one
     that happens to reduce to an empty list when nothing is configured) --

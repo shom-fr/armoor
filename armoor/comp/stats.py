@@ -7,6 +7,7 @@ import pandas as pd
 import xarray as xr
 
 from armoor import stats
+from armoor.interp import is_vinterp
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,10 @@ class StatsComp:
         look at individual members (e.g. ``timeseries``), this avoids
         carrying a ``time x z x member`` copy of every colocated file
         through concatenation and saving.
+    weighted : bool, optional
+        Weight the samples by the size of their grid cell (see
+        `armoor.stats.cell_weights`): only meaningful when they are model
+        grid cells (see `armoor.comp.comparison.Comparison.stats_weighted`).
 
     Attributes
     ----------
@@ -60,8 +65,10 @@ class StatsComp:
         extra_dims: Optional[List[str]] = None,
         exclude_dims: Optional[List[str]] = None,
         keep_member_data: bool = True,
+        weighted: bool = False,
     ):
         self.mparams = mparams
+        self.weighted = weighted
         self.dsref = dsref
 
         dims = list(dims) if dims else []
@@ -172,6 +179,9 @@ class StatsComp:
         """
         Compute mean/std and comparison metrics along dimensions.
 
+        All the statistics use the same samples: those that are valid in
+        both datasets (see `armoor.stats.common_mask`).
+
         All 7 statistics are built as a single lazy dask graph and computed
         in one ``dask.compute()`` call so the scheduler can share work
         (e.g. the common ``diff = dsprod - dsref``).
@@ -197,15 +207,24 @@ class StatsComp:
         logger.debug("Effective reduction dims after filtering: %s", dims)
 
         # Build shared lazy computations
-        diff = self.dsprod - self.dsref
-        ref_mean = self.dsref.mean(dim=dims)
-        ref_std = self.dsref.std(dim=dims)
-        prod_mean = self.dsprod.mean(dim=dims)
-        prod_std = self.dsprod.std(dim=dims)
-        comp_bias = diff.mean(dim=dims)
-        comp_rmse = stats.rms(self.dsprod, self.dsref, dims)
-        comp_rmsec = stats.rms(self.dsprod - prod_mean, self.dsref - ref_mean, dims)
-        comp_corr = stats.corr(self.dsprod, self.dsref, dims)
+        dsprod, dsref = stats.common_mask(self.dsprod, self.dsref)
+        # Both datasets are on the same vertical levels here: they are the
+        # layers of a model grid unless both of them were interpolated (vlevel)
+        # -- with vrange, one of them is interpolated onto the native levels of
+        # the other one.
+        kw = {
+            "weighted": self.weighted,
+            "vertical": not (is_vinterp(self.dsprod) and is_vinterp(self.dsref)),
+        }
+        diff = dsprod - dsref
+        ref_mean = stats.mean(dsref, dims, **kw)
+        ref_std = stats.std(dsref, dims, **kw)
+        prod_mean = stats.mean(dsprod, dims, **kw)
+        prod_std = stats.std(dsprod, dims, **kw)
+        comp_bias = stats.mean(diff, dims, grid=dsprod, **kw)
+        comp_rmse = stats.rms(dsprod, dsref, dims, **kw)
+        comp_rmsec = stats.rms(dsprod - prod_mean, dsref - ref_mean, dims, **kw)
+        comp_corr = stats.corr(dsprod, dsref, dims, **kw)
 
         # Single dask.compute() call for all stats
         (ref_mean, ref_std, prod_mean, prod_std, comp_bias, comp_rmse, comp_rmsec, comp_corr) = (

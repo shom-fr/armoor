@@ -48,6 +48,12 @@ class Comparison:
     comp_vars = []
     otype_remap = {}
     chunk_type = None  # armoor.chunks.ChunkType of the load outputs
+    #: Weight the samples of the statistics by the size of their grid cell
+    #: (layer thickness and horizontal cell size, see
+    #: `armoor.stats.cell_weights`). Only meaningful when the samples are model
+    #: grid cells: an observation is a measurement, whatever the spacing of the
+    #: interpolation levels or of the grid of a gridded observation product.
+    stats_weighted = False
 
     def __init_subclass__(cls, **kwargs):
         """Register `cls` in the module-level registry under its `name`.
@@ -789,6 +795,7 @@ class CompModels(Comparison):
 
     name = "comp_models"
     title = ""
+    stats_weighted = True
     metazone_params = [
         "tfreq",
         "tbound",

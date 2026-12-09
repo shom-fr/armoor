@@ -33,6 +33,9 @@ class DataType:
     plotter_cls = None
     is_climatology = False
     chunk_type = None  # armoor.chunks.ChunkType of the load outputs
+    #: Weight the samples of mean/std by the size of their grid cell (see
+    #: `armoor.comp.comparison.Comparison.stats_weighted`): model outputs only.
+    stats_weighted = False
 
     def __init_subclass__(cls, **kwargs):
         """Register `cls` in the module-level registries.
@@ -113,6 +116,7 @@ class DataOceanModel(DataType):
 
     name = "ocean_model"
     fmts = ("hycom", "croco", "croco_xios", "cmems_model")
+    stats_weighted = True
     outputs_params = {
         "maps": OutputSpec(split_by=("time", "z"), stats_over=("time", "z")),
         "timeseries": OutputSpec(
@@ -203,6 +207,7 @@ class DataWoa18(DataOceanModel):
     name = "woa18"
     fmts = ("woa18",)
     is_climatology = True
+    stats_weighted = False  # gridded observations
 
 
 class DataBobyclim(DataOceanModel):
@@ -211,6 +216,7 @@ class DataBobyclim(DataOceanModel):
     name = "bobyclim"
     fmts = ("bobyclim",)
     is_climatology = True
+    stats_weighted = False  # gridded observations
 
 
 class DataSstSatellite(DataOceanModel):
@@ -226,6 +232,7 @@ class DataSstSatellite(DataOceanModel):
 
     name = "sst_satellite"
     fmts = ("cmems_sst_l4", "cmems_sst_l3", "cersat_sst_l3")
+    stats_weighted = False  # gridded observations
     chunk_type = MAP
 
 

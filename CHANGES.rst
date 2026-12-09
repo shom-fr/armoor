@@ -64,6 +64,22 @@ New features
 Breaking changes
 ----------------
 
+- ``armoor-comp-*``: the ``mean`` and ``std`` of the product and of the
+  reference only use the samples that are valid in both of them, like
+  ``bias``, ``rmse``, ``rmsec`` and ``corr``. They change where only one of
+  them has missing values.
+- ``armoor-comp-models`` and ``armoor-data`` on model outputs (``hycom``,
+  ``croco``, ``croco_xios``, ``cmems_model``, ``arpege_insta``): the
+  statistics are weighted by the layer thickness and the horizontal cell
+  size along the reduced dimensions (``Comparison.stats_weighted`` and
+  ``DataType.stats_weighted``). The vertical is only weighted on the native
+  levels of a model: not after a vertical regridding (``vlevel``,
+  ``vfreq``), which ``armoor.interp.vinterp`` now marks with the ``vinterp``
+  attribute; with ``vrange``, the dataset interpolated onto the levels of
+  the other one keeps them weighted. Observations, gridded ones included
+  (SST L4, WOA18, Bobyclim), are not weighted, and neither are points
+  without a grid nor a dimension of one element.
+
 - ``armoor-comp-*``: each output group is saved in a single
   ``<sort_key>/all.zarr`` holding one node per product, for every otype. The
   otypes that were not declared ``"output": "merge"`` (``maps``,
