@@ -24,14 +24,13 @@ import logging
 
 import numpy as np
 from flask import Blueprint, jsonify, request
+from xoa.geo import haversine
 
 from armoor.viewer.api._spatial import get_index
 from armoor.viewer.store import store
 
 bp = Blueprint("section", __name__, url_prefix="/api/datasets")
 logger = logging.getLogger(__name__)
-
-R_EARTH_KM = 6371.0
 
 # Dimension names recognised as horizontal spatial dims
 _SPATIAL_DIMS = frozenset(
@@ -180,8 +179,7 @@ def _extract_section(
     distances = dist_list
 
     # Query nearest grid indices for all path points at once
-    query_pts = np.column_stack([path_lats, path_lons])
-    _, flat_idx = tree.query(query_pts)
+    _, flat_idx = tree.query(path_lons, path_lats)
     j_arr, i_arr = np.unravel_index(flat_idx, grid_shape)
 
     n_depths = ds.sizes.get(depth_dim, 1) if depth_dim else 1
@@ -351,11 +349,7 @@ def _sample_depth_var(ds, var_name, depth_dim, j_arr, i_arr, n_depths, time_idx)
 
 
 def _haversine_km(lon1, lat1, lon2, lat2) -> float:
-    phi1, phi2 = np.radians(lat1), np.radians(lat2)
-    dphi = np.radians(lat2 - lat1)
-    dlam = np.radians(lon2 - lon1)
-    a = np.sin(dphi / 2) ** 2 + np.cos(phi1) * np.cos(phi2) * np.sin(dlam / 2) ** 2
-    return float(2 * R_EARTH_KM * np.arcsin(np.sqrt(a)))
+    return float(haversine(lon1, lat1, lon2, lat2)) / 1000.0
 
 
 def _find_dim(da, candidates):

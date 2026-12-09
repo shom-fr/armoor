@@ -335,3 +335,51 @@ def test_zarr_tmp_dir_fits_job_memory(tmp_path, monkeypatch, env, expected):
     monkeypatch.setattr(load.shutil, "disk_usage", lambda path: type("U", (), {"free": 10**15})())
     needed = int(96.3e9 * load._STAGING_COMPRESS_RATIO)
     assert load._get_zarr_tmp_dir(needed_bytes=needed) == dirs[expected]
+
+
+@pytest.fixture
+def xoa_parallel_env(monkeypatch):
+    """No XOA_NUM_* variable, 8 xoa workers, 8 dask workers and 64 cpus"""
+    import dask
+    import xoa
+
+    from armoor.data import load
+
+    for name in list(load.os.environ):
+        if name.startswith("XOA_NUM_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setattr(load, "_available_cpus", lambda: 64)
+    with xoa.set_options("parallel", num_workers=8), dask.config.set(num_workers=8):
+        yield load
+
+
+@pytest.mark.parametrize(
+    "ntasks, expected",
+    [
+        (1, 8),  # a single metazone: unchanged
+        (7, 56),  # the threads of all the metazones
+        (20, 64),  # within the cpus of the process
+    ],
+)
+def test_xoa_parallel_for_tasks(xoa_parallel_env, ntasks, expected):
+    import xoa
+
+    with xoa_parallel_env._xoa_parallel_for_tasks(ntasks):
+        assert xoa.get_option("parallel", "num_workers") == expected
+    assert xoa.get_option("parallel", "num_workers") == 8
+
+
+def test_xoa_parallel_for_tasks_env_wins(xoa_parallel_env, monkeypatch):
+    import xoa
+
+    monkeypatch.setenv("XOA_NUM_WORKERS", "8")
+    with xoa_parallel_env._xoa_parallel_for_tasks(7):
+        assert xoa.get_option("parallel", "num_workers") == 8
+
+
+def test_xoa_parallel_for_tasks_automatic(xoa_parallel_env):
+    import xoa
+
+    with xoa.set_options("parallel", num_workers=0):
+        with xoa_parallel_env._xoa_parallel_for_tasks(7):
+            assert xoa.get_option("parallel", "num_workers") == 0

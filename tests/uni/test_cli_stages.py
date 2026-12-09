@@ -3,6 +3,7 @@
 
 import json
 import shlex
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -244,6 +245,55 @@ def test_nworkers_default(cli, nworkers):
 
     request = _request(cli, data=True)
     assert request.nworkers == nworkers
-    with dask.config.set({}):
+    with dask.config.set({}), _xoa_parallel_options():
         configure_dask_scheduler(request.kw_dask)
         assert dask.config.get("num_workers") == nworkers
+
+
+@contextmanager
+def _xoa_parallel_options():
+    """Restore the parallel options of xoa on exit, without XOA_NUM_* variables."""
+    import xoa
+
+    from armoor.cli.io import XOA_PARALLEL_ENV
+
+    with pytest.MonkeyPatch.context() as mp:
+        for name in XOA_PARALLEL_ENV:
+            mp.delenv(name, raising=False)
+        with xoa.set_options("parallel", **xoa.get_options()["parallel"]):
+            yield
+
+
+def test_xoa_parallel_follows_nworkers():
+    import xoa
+
+    from armoor.cli.io import configure_xoa_parallel
+
+    with _xoa_parallel_options():
+        configure_xoa_parallel(8)
+        opts = xoa.get_options()["parallel"]
+        assert (opts["num_workers"], opts["num_kernels"], opts["num_threads"]) == (8, 0, 0)
+
+
+@pytest.mark.parametrize("nworkers", [None, 0])
+def test_xoa_parallel_without_nworkers(nworkers):
+    import xoa
+
+    from armoor.cli.io import configure_xoa_parallel
+
+    with _xoa_parallel_options():
+        before = dict(xoa.get_options()["parallel"])
+        configure_xoa_parallel(nworkers)
+        assert xoa.get_options()["parallel"] == before
+
+
+def test_xoa_parallel_env_wins(monkeypatch):
+    import xoa
+
+    from armoor.cli.io import configure_xoa_parallel
+
+    with _xoa_parallel_options():
+        before = dict(xoa.get_options()["parallel"])
+        monkeypatch.setenv("XOA_NUM_WORKERS", "3")
+        configure_xoa_parallel(8)
+        assert xoa.get_options()["parallel"] == before

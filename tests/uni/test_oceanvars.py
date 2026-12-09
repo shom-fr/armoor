@@ -122,6 +122,18 @@ class TestOceanVars:
         assert result.attrs['standard_name'] == 'sea_water_potential_temperature'
         assert result.attrs['units'] == 'degrees_celsius'
 
+    def test_sel_ptemp_uses_absolute_salinity(self):
+        """The practical salinity is converted to absolute salinity before
+        computing the potential temperature, from the measured pressure."""
+        import gsw
+        p = self.pres
+        lat = self.lat[None, :, None]
+        lon = self.lon[None, None, :]
+        sa = gsw.SA_from_SP(self.sal, p, lon, lat)
+        expected = gsw.pt_from_CT(sa, gsw.CT_from_t(sa, self.temp, p))
+        result = self.ds.oceanvars.sel_ptemp()
+        np.testing.assert_allclose(result.values, expected, atol=1e-10)
+
     def test_sel_ptemp_missing_sal(self):
         """Test potential temperature without salinity"""
         ds_no_sal = self.ds.drop_vars('sal')
@@ -386,9 +398,9 @@ class TestOceanVars:
     def test_geos_intermediates_not_stored_and_computed_once(self):
         """ke_geos + mke_geos share one get_geos(ssh) call; nothing but the
         energies themselves lands in the dataset."""
-        from shoot.dyn import get_geos
+        from xoa.dyn import get_geos
 
-        with patch("shoot.dyn.get_geos", side_effect=get_geos) as mock_geos:
+        with patch("xoa.dyn.get_geos", side_effect=get_geos) as mock_geos:
             self.ds.oceanvars.sel_ke_geos()
             self.ds.oceanvars.sel_mke_geos()
         assert mock_geos.call_count == 1
@@ -421,3 +433,22 @@ class TestOceanVars:
         armoor.dispatch."""
         with pytest.raises(ArmoorError, match="Unknown ocean variable"):
             self.ds.oceanvars.sel('unknown_var')
+
+
+def test_ptemp_with_negative_surface_pressure():
+    """A slightly negative pressure, as in some Argo profiles, does not make xoa take the
+    heights for depths"""
+    ds = xr.Dataset(
+        {
+            "temp": ("z", [15.0, 14.0, 12.0, np.nan]),
+            "sal": ("z", [35.0, 35.1, 35.2, np.nan]),
+            "pres": ("z", [-0.5, 10.0, 100.0, np.nan]),
+        },
+        coords={"lat": 45.0, "lon": -5.0},
+    )
+    ptemp = OceanVars(ds).sel("ptemp")
+    assert np.isfinite(ptemp.values[:3]).all()
+    assert np.isnan(ptemp.values[3])
+    # Potential temperature at the surface is the in situ one
+    np.testing.assert_allclose(ptemp.values[0], 15.0, atol=1e-3)
+    assert ptemp.values[2] < 12.0

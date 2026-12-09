@@ -962,6 +962,44 @@ def configure_dask_scheduler(kw_dask: tuple) -> None:
             'optimization.fuse.active': True,
         }
     )
+    configure_xoa_parallel(kw_dask[0])
+
+
+#: Environment variables of the ``parallel`` options of xoa
+XOA_PARALLEL_ENV = ("XOA_NUM_WORKERS", "XOA_NUM_KERNELS", "XOA_NUM_THREADS")
+
+
+def configure_xoa_parallel(nworkers: int | None) -> None:
+    """Let xoa run as many kernels at the same time as dask has workers.
+
+    The lazy functions of xoa (horizontal and vertical regridding, sigma
+    coordinates, dynamics...) run their dask blocks under a
+    :class:`xoa.core.parallel.ParallelControl`, built from the ``parallel``
+    options of xoa. By default, it lets only 2 blocks compute at the same
+    time in a process, whatever the number of dask workers: since the armoor
+    CLIs also limit numba to one thread (see `armoor.cli.main`), most of the
+    ``nworkers`` dask threads would wait. The automatic number of kernels and
+    of threads per kernel are kept, so xoa still runs a single kernel at a
+    time with the numba workqueue threading layer, which does not support more.
+
+    The ``XOA_NUM_*`` environment variables, when set, take precedence.
+
+    Parameters
+    ----------
+    nworkers : int or None
+        Number of dask workers. Nothing is done if it is not set.
+    """
+    import os
+
+    if not nworkers:
+        return
+    if any(name in os.environ for name in XOA_PARALLEL_ENV):
+        logger.info("xoa parallel options taken from the XOA_NUM_* environment variables")
+        return
+    import xoa
+
+    xoa.set_options("parallel", num_workers=nworkers, num_kernels=0, num_threads=0)
+    logger.debug(f"xoa parallel options: num_workers={nworkers}, automatic kernels and threads")
 
 
 def check_insitu_platform(fmt: str, platform: Optional[str]) -> None:
@@ -1013,6 +1051,7 @@ def armoor_cli_session(args: Namespace, *ifmt_platform_pairs: tuple) -> Iterator
         check_insitu_platform(ifmt, platform)
 
     kw_dask = get_dask_args(args)
+    configure_xoa_parallel(kw_dask[0])
     with LocalCluster(**setup_dask_client(*kw_dask)) as cluster:
         with Client(cluster):
             # A live distributed.Client makes itself dask's ambient default
