@@ -14,6 +14,7 @@ Package API
     armoor.accessors.interp
     armoor.accessors.range
     armoor.accessors.plot
+    armoor.combine
     armoor.dispatch
     armoor.filters
     armoor.interp

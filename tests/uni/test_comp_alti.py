@@ -139,8 +139,8 @@ def _coloc_dir(rundir):
     return rundir / "coloc" / ZONE / REF / PROD
 
 
-def _output_zarr(rundir, otype, sub, name=PROD):
-    return rundir / "output" / ZONE / REF / otype / sub / f"{name}.zarr"
+def _output_zarr(rundir, otype, sub):
+    return rundir / "output" / ZONE / REF / otype / sub / "all.zarr"
 
 
 def _group_vars(zarr_path, branch, sub):

@@ -30,8 +30,8 @@ class TestOutputSpec:
             OutputSpec(concat_along=("obs", "time"))
 
     def test_flags_must_be_bools(self):
-        with pytest.raises(TypeError, match="save_combined"):
-            OutputSpec(save_combined="merge")
+        with pytest.raises(TypeError, match="keep_unmerged"):
+            OutputSpec(keep_unmerged="yes")
 
     def test_is_hashable(self):
         spec = OutputSpec(requires={"time": ["trange_seq"]})

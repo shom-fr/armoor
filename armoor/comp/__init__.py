@@ -3,12 +3,8 @@
 See `armoor.comp.comparison` for the source of truth.
 """
 
-GROUP_SUFFIX = "__armoor_grp"
-"""Suffix appended by `concat_then_merge` to dim/coord names of a minor
-signature-group (e.g. mld) to avoid colliding with the dominant group's
-names of the same size mismatch."""
-
-from armoor.comp.comparison import _REGISTRY  # noqa: E402
+from armoor.combine import GROUP_SUFFIX  # noqa: F401 (re-exported)
+from armoor.comp.comparison import _REGISTRY
 
 # Derived from the Comparison registry (armoor.comp.comparison) rather than
 # hand-maintained in parallel -- this is a deliberate, indefinite transition

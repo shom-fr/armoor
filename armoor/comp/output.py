@@ -20,8 +20,7 @@ from armoor.io import (
     write_dataset_to_zarr,
     write_datatree_to_zarr,
 )
-from armoor.ranges import PERIOD_DIM
-from armoor.comp import GROUP_SUFFIX
+from armoor.combine import combine, concat_then_merge  # noqa: F401 (re-exported)
 from armoor.comp.comparison import Comparison, get_comparison
 from armoor.comp.stats import StatsComp
 from armoor.data.load import StagedDataset
@@ -230,89 +229,6 @@ def preproc_comp(func_comp, ncs, **kwargs):
         See `armoor.comp.comparison.Comparison.preproc`.
     """
     return get_comparison(func_comp).preproc(ncs, **kwargs)
-
-
-def concat_then_merge(datasets, dim="time"):
-    """
-    Merge and concatenate a list of heterogeneous xarray datasets.
-
-    This function is designed for datasets that may contain variables
-    with different dimension structures (e.g., (time, z, member) and
-    (time, member)). It ensures a safe combination by:
-
-    1. Grouping datasets by the dimensional structure of their variables
-    2. Concatenating datasets within each homogeneous group along a given dimension
-    3. Merging the resulting grouped datasets into a single Dataset
-
-    Parameters
-    ----------
-    datasets : list of xr.Dataset
-        List of xarray datasets to be combined. Each dataset may contain
-        variables with different dimensionalities.
-    dim : str, optional
-        Dimension along which to concatenate datasets (default is "time").
-
-    Returns
-    -------
-    xr.Dataset
-        A single merged dataset containing all variables concatenated
-        along the specified dimension where applicable.
-
-    Notes
-    -----
-    - Variables sharing the same dimensional structure are concatenated
-      together.
-    - Variables with different dimensions are handled in separate groups
-      and merged afterward. Groups whose length along `dim` doesn't match
-      the dominant group (e.g. mld vs. vertical-range-split ptemp/sal) get
-      their dim/coord names suffixed with `GROUP_SUFFIX` so they still
-      merge in without a bogus label alignment or being dropped.
-    - This is particularly useful for oceanographic or atmospheric datasets
-      with mixed 2D/3D variables.
-
-    """
-
-    groups = defaultdict(list)
-
-    for ds in datasets:
-        signature = tuple(sorted(frozenset(ds[var].dims) for var in ds.data_vars))
-        groups[signature].append(ds)
-
-    concat_groups = [xr.concat(dss, dim=dim, combine_attrs="override") for dss in groups.values()]
-
-    if len(concat_groups) > 1:
-        # Variables with a dims signature that doesn't include the vertical
-        # ranging axis (e.g. mld, which has no "z" dim) only get one
-        # sub-dataset per real time step, while variables split per
-        # vertical-range bin (e.g. ptemp, sal) get one per bin -- all
-        # sharing the same timestamp. Their concatenated groups then have
-        # mismatched lengths along `dim` with duplicate coordinate values,
-        # which xr.merge cannot align by label. Rather than dropping the
-        # minor group(s) (which would silently lose e.g. mld from every
-        # plot/output built on this otype), give them private dim/coord
-        # names so every variable survives the merge; diagdisp() and
-        # friends only care about raw values, not dim/coord names.
-        max_len = max(cg.sizes[dim] for cg in concat_groups)
-        dominant = [cg for cg in concat_groups if cg.sizes[dim] == max_len]
-        minor = [cg for cg in concat_groups if cg.sizes[dim] != max_len]
-        shared_names = set().union(*(set(cg.dims) | set(cg.variables) for cg in dominant))
-        renamed_minor = []
-        for i, cg in enumerate(minor):
-            overlap = shared_names & (set(cg.dims) | set(cg.variables))
-            if overlap:
-                logger.debug(
-                    "concat_then_merge: renaming %s on group %s "
-                    "(vars=%s) to avoid a '%s' cardinality mismatch",
-                    sorted(overlap),
-                    i,
-                    list(cg.data_vars),
-                    dim,
-                )
-                cg = cg.rename({name: f"{name}{GROUP_SUFFIX}{i}" for name in overlap})
-            renamed_minor.append(cg)
-        concat_groups = dominant + renamed_minor
-
-    return xr.merge(concat_groups, combine_attrs="override")
 
 
 def _link_output(path, source, output):
@@ -748,83 +664,17 @@ class OutputProcessor:
         # Process each dataset in the data trees
         for ds_name in data_trees[0].keys():
             datasets = [dt[ds_name].to_dataset() for dt in data_trees]
-
-            if spec.concat_along == ("time",):
-                concatenated_dataset = self._concatenate_time_datasets(datasets)
-            elif len(datasets) == 1:
-                concatenated_dataset = datasets[0]
-            elif spec.keep_unmerged:
-                # No fusion requested: keep one dataset per dims-signature
-                # group sharing this sort_key (e.g. sections always splits
-                # a "mld"-only group -- no "z" dim -- from the depth-
-                # resolved ptemp/sal/... group) instead of merging them
-                # into a single object along a fake "time" axis.
-                # `_save_combined_output`/`_save_separate_outputs` fan this
-                # list out into numbered children of `ds_name`.
-                concatenated_dataset = datasets
-            else:
-                logger.info("Concatenation request: %s datasets: %s", len(datasets), datasets)
-                raise ArmoorError("Multi-dataset concatenation not implemented")
-
-            concatenated_data[ds_name] = concatenated_dataset
-
-        return concatenated_data
-
-    def _concatenate_time_datasets(self, datasets: List[xr.Dataset]) -> xr.Dataset:
-        """
-        Concatenate datasets along the time dimension.
-
-        Parameters
-        ----------
-        datasets
-            List of datasets to concatenate
-
-        Returns
-        -------
-        Concatenated dataset
-        """
-        # Whole-window averages (see armoor.ranges.tag_period) have no "time"
-        # axis to concatenate on: combine them on their own PERIOD_DIM, then
-        # merge them in next to the "time"-dependent variables.
-        period_datasets = [
-            ds for ds in datasets if PERIOD_DIM in ds.sizes and "time" not in ds.sizes
-        ]
-        datasets = [ds for ds in datasets if not any(ds is pds for pds in period_datasets)]
-        if period_datasets:
-            period_concat = concat_then_merge(period_datasets, dim=PERIOD_DIM)
-            if not datasets:
-                return period_concat
-            return xr.merge(
-                [self._concatenate_time_datasets(datasets), period_concat],
-                combine_attrs="override",
+            # With keep_unmerged and no concatenation, one dataset is kept per
+            # dims-signature group sharing this sort_key (e.g. sections always
+            # splits a "mld"-only group -- no "z" dim -- from the depth-
+            # resolved ptemp/sal/... group) instead of merging them into a
+            # single object along a fake "time" axis. `_save_output` fans
+            # this list out into numbered children of `ds_name`.
+            concatenated_data[ds_name] = combine(
+                datasets, spec.concat_along, keep_unmerged=spec.keep_unmerged
             )
 
-        # Handle multi-time datasets by splitting into individual time slices
-        if any(ds.sizes["time"] > 1 for ds in datasets):
-            time_slices = []
-            for ds in datasets:
-                time_slices.extend(
-                    [ds.isel(time=[time_idx]) for time_idx in range(ds.sizes["time"])]
-                )
-            datasets = time_slices
-
-        # Concatenate along time dimension
-        concatenated = concat_then_merge(datasets)
-
-        # Preserve vrange attributes if present in any dataset -- de-duplicate
-        # first: concatenating many single-time slices of the same vrange
-        # bin (e.g. uvprofiles/udiagts's "concat": ["time"]) would otherwise
-        # repeat the same value once per slice. Compare by equality (not a
-        # set/dict) since vrange_value may itself be an unhashable list.
-        vrange_attrs = [ds.range.vrange_value for ds in datasets if ds.range.vrange_value]
-        if vrange_attrs:
-            deduped = []
-            for v in vrange_attrs:
-                if v not in deduped:
-                    deduped.append(v)
-            concatenated.attrs["vrange"] = deduped
-
-        return concatenated
+        return concatenated_data
 
     def _save_outputs(
         self,
@@ -870,23 +720,12 @@ class OutputProcessor:
                 sort_dir = dirout / sort_key
                 sort_dir.mkdir(parents=True, exist_ok=True)
 
-                if spec.save_combined:
-                    # Save all products in a single file
-                    futures.append(
-                        self._save_combined_output(
-                            processed_datasets, sort_key, sort_dir, sorted_prods, pool
-                        )
-                    )
-                else:
-                    # Save each product separately
-                    futures.extend(
-                        self._save_separate_outputs(
-                            processed_datasets, sort_key, sort_dir, sorted_prods, pool
-                        )
-                    )
+                futures.append(
+                    self._save_output(processed_datasets, sort_key, sort_dir, sorted_prods, pool)
+                )
             return [str(future.result()) for future in futures]
 
-    def _save_combined_output(
+    def _save_output(
         self,
         processed_datasets: Dict[str, Dict],
         sort_key: str,
@@ -895,7 +734,9 @@ class OutputProcessor:
         pool: ThreadPoolExecutor,
     ):
         """
-        Save all products in a combined output file.
+        Save all the products of a sort group in a single output file.
+
+        One node per product, holding its "prod", "ref" and "comp" nodes.
 
         Parameters
         ----------
@@ -924,9 +765,9 @@ class OutputProcessor:
             for data_type in DATA_TYPES:
                 datasets = processed_datasets[prod_name][data_type][sort_key]
                 # A ds_name maps to a list, rather than a single dataset,
-                # when `_concatenate_datasets` left several vrange-bin
-                # datasets unfused (no "concat" configured for this
-                # otype) -- fan those out into numbered children instead.
+                # when `_concatenate_datasets` left several datasets
+                # unfused (OutputSpec.keep_unmerged, without concat_along)
+                # -- fan those out into numbered children instead.
                 tree_dict = {}
                 for ds_name, ds_or_list in datasets.items():
                     if isinstance(ds_or_list, list):
@@ -940,55 +781,6 @@ class OutputProcessor:
         # Save combined file
         output_file = sort_dir / "all.zarr"
         return pool.submit(_write_output, dt, output_file)
-
-    def _save_separate_outputs(
-        self,
-        processed_datasets: Dict[str, Dict],
-        sort_key: str,
-        sort_dir: Path,
-        sorted_prods: Dict[str, Dict],
-        pool: ThreadPoolExecutor,
-    ) -> List:
-        """
-        Save each product in a separate output file.
-
-        Parameters
-        ----------
-        processed_datasets
-            Processed datasets
-        sort_key
-            Sorting key
-        sort_dir
-            Output directory for this sort group
-        sorted_prods
-            Sorted product information
-        pool
-            Executor that writes the files
-
-        Returns
-        -------
-        List of the futures of the paths to the saved files
-        """
-        futures = []
-
-        for prod_name in sorted_prods.keys():
-            dt = xr.DataTree()
-
-            # Create product node in data tree
-            dt.update(xr.DataTree.from_dict({prod_name: xr.DataTree()}))
-
-            # Add data for each type (prod, ref, comp)
-            for data_type in DATA_TYPES:
-                datasets = processed_datasets[prod_name][data_type][sort_key]
-                if datasets:
-                    data_tree = xr.DataTree.from_dict(datasets)
-                    dt[prod_name].update(xr.DataTree.from_dict({data_type: data_tree}))
-
-            # Save product file
-            output_file = sort_dir / f"{prod_name}.zarr"
-            futures.append(pool.submit(_write_output, dt, output_file))
-
-        return futures
 
 
 class OutputPipelineManager:

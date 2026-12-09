@@ -70,8 +70,6 @@ class OutputSpec:
     member_mean_only: bool
         Comparisons: the plots of the output only use the member-averaged
         product, so the member-resolved data are not kept.
-    save_combined: bool
-        Comparisons: save all the products of a group in a single store.
 
     Raises
     ------
@@ -90,7 +88,6 @@ class OutputSpec:
     per_profile: bool = False
     keep_unmerged: bool = False
     member_mean_only: bool = False
-    save_combined: bool = False
 
     def __post_init__(self):
         set_ = object.__setattr__  # frozen

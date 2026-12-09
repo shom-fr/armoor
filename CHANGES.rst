@@ -64,6 +64,15 @@ New features
 Breaking changes
 ----------------
 
+- ``armoor-comp-*``: each output group is saved in a single
+  ``<sort_key>/all.zarr`` holding one node per product, for every otype. The
+  otypes that were not declared ``"output": "merge"`` (``maps``,
+  ``diagdisp_glob``, ``diagdisp_sel``, ``mvprofiles``, ``mdiagts``,
+  ``maps_current_drifter``, ``maps_trajectory_drifter``) used to write one
+  ``<sort_key>/<product>.zarr`` per product instead. The plots already looped
+  over the products of a store, so they are unchanged, but there is one plot
+  task per group instead of one per product.
+
 - ``armoor-data``: an output group that cannot be processed now fails the
   output stage with an ``ArmoorError`` naming the output, the group, the
   metazone and the product. It used to be logged and skipped, which only left
@@ -203,6 +212,14 @@ Bug fixes
 
 Refactoring
 -----------
+
+- The datasets of an output group are combined by a single function,
+  ``armoor.combine.combine``, for both ``armoor-comp-*`` and ``armoor-data``,
+  which had their own implementations. ``armoor-data`` thus gets the handling
+  of the whole-window averages and of the variables of different dimensions
+  of ``armoor-comp-*``, and its list of ``vrange`` attributes has no
+  duplicates. In both, the ``trange`` attribute spans all the time steps only
+  when the datasets come from several time ranges; it is kept otherwise.
 
 - The eddy diagnostics of ``armoor-data`` outputs (``vmax_radius``, and the
   pdfs of ``pdf_eddies``) are computed by ``DataEddies.compute_diags``, a

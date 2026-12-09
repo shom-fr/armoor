@@ -286,12 +286,11 @@ class CompSst(Comparison):
     outputs_params = {
         "diagdisp_glob": OutputSpec(concat_along=("time",)),
         "diagdisp_sel": OutputSpec(split_by=("time",), concat_along=("time",)),
-        "taylor": OutputSpec(concat_along=("time",), save_combined=True),
+        "taylor": OutputSpec(concat_along=("time",)),
         "timeseries": OutputSpec(
             concat_along=("time",),
             stats_over=("time", "x", "y"),
             member_mean_only=True,
-            save_combined=True,
         ),
         "maps": OutputSpec(split_by=("time",), stats_over=("time",)),
     }
@@ -351,7 +350,6 @@ class CompAlti(Comparison):
             concat_along=("time",),
             stats_over=("time", "x", "y"),
             member_mean_only=True,
-            save_combined=True,
         ),
         "maps": OutputSpec(split_by=("time",), stats_over=("time",), include_period=True),
     }
@@ -470,7 +468,6 @@ class CompArgo(Comparison):
         "taylor": OutputSpec(
             concat_along=("time",),
             requires={"vertical": ("vlevel", "vrange")},
-            save_combined=True,
         ),
         "diagdisp_sel": OutputSpec(
             split_by=("time", "z"),
@@ -482,7 +479,6 @@ class CompArgo(Comparison):
             stats_over=("time", "z"),
             requires={"time": ("trange_seq",), "vertical": ("vlevel", "vrange")},
             member_mean_only=True,
-            save_combined=True,
         ),
         "mvprofiles": OutputSpec(
             split_by=("time", "z"),
@@ -499,14 +495,12 @@ class CompArgo(Comparison):
             conflicts={"vertical": ("vlevel",)},
             per_profile=True,
             keep_unmerged=True,
-            save_combined=True,
         ),
         "udiagts": OutputSpec(
             split_by=("time",),
             requires={"time": ("trange_seq",)},
             per_profile=True,
             keep_unmerged=True,
-            save_combined=True,
         ),
     }
     comp_vars = ["ptemp", "sal", "pdens", "temp", "sndspeed", "mld"]
@@ -569,7 +563,6 @@ class CompMooring(_ForcedDepthVLevelMixin, Comparison):
             concat_along=("time",),
             stats_over=("time",),
             member_mean_only=True,
-            save_combined=True,
         ),
     }
     comp_vars = ["ptemp", "sal", "pdens", "temp", "sndspeed", "cdir", "cspeed"]
@@ -596,7 +589,7 @@ class CompDrifter(_ForcedDepthVLevelMixin, Comparison):
         "vertical": ("vrange", {"vref": "reference", "vname": "depth"}),
     }
     outputs_params = {
-        "timeseries_drifter": OutputSpec(save_combined=True),
+        "timeseries_drifter": OutputSpec(),
         "maps_current_drifter": OutputSpec(),
         "maps_trajectory_drifter": OutputSpec(),
     }
@@ -822,13 +815,12 @@ class CompModels(Comparison):
         ),
         "diagdisp_glob": OutputSpec(concat_along=("time",)),
         "diagdisp_sel": OutputSpec(split_by=("time", "z")),
-        "taylor": OutputSpec(concat_along=("time",), save_combined=True),
+        "taylor": OutputSpec(concat_along=("time",)),
         "timeseries": OutputSpec(
             split_by=("z",),
             concat_along=("time",),
             stats_over=("time", "z", "y", "x"),
             member_mean_only=True,
-            save_combined=True,
         ),
         "mvprofiles": OutputSpec(split_by=("time", "z")),
         "mdiagts": OutputSpec(split_by=("time", "z")),
@@ -837,14 +829,12 @@ class CompModels(Comparison):
             requires={"horizontal": ("cloud",)},
             per_profile=True,
             keep_unmerged=True,
-            save_combined=True,
         ),
         "udiagts": OutputSpec(
             concat_along=("time",),
             requires={"horizontal": ("cloud",)},
             per_profile=True,
             keep_unmerged=True,
-            save_combined=True,
         ),
     }
     comp_vars = ["ptemp", "sal", "pdens", "sndspeed"]
@@ -877,7 +867,6 @@ class CompClim(Comparison):
             concat_along=("time",),
             stats_over=("y", "x"),
             member_mean_only=True,
-            save_combined=True,
         ),
     }
     comp_vars = ["ptemp", "sal"]
@@ -924,10 +913,10 @@ class CompHydrosection(Comparison):
     # depth-resolved vars (with "z"), so the coloc step's dims-signature
     # split (`armoor.comp.coloc._split_by_dims`) always produces two groups
     # sharing the same sort_key, same as CompArgo's uvprofiles/udiagts. They
-    # are saved as numbered children of their node (`_save_combined_output`;
-    # `_save_separate_outputs` cannot, it assumes one dataset per ds_name).
+    # are saved as numbered children of their node (see
+    # `armoor.comp.output.OutputProcessor._save_output`).
     outputs_params = {
-        "sections": OutputSpec(keep_unmerged=True, save_combined=True),
+        "sections": OutputSpec(keep_unmerged=True),
     }
     comp_vars = ["ptemp", "sal", "pdens", "temp", "sndspeed", "mld"]
 
