@@ -124,17 +124,22 @@ class TestPrepareInterpolationParamsDoesNotCorruptMetazones:
 
 
 class TestComputeDiags:
-    """_compute_diags always runs armoor.diags.eddies.compute_vars (a no-op
-    for non-eddy datasets), and additionally runs the pdf diagnostic when
-    otype == "pdf_eddies"."""
+    """The diagnostics of an output come from its data type: the eddies add
+    the radius of the detections, and their pdfs for "pdf_eddies"; the other
+    data types add nothing."""
 
-    def test_adds_vmax_radius_regardless_of_otype(self):
-        processor = OutputProcessor()
+    def test_eddies_add_vmax_radius_regardless_of_otype(self):
         ds = xr.Dataset({"vmax_area": ("obs", [np.pi])})
-        ds = processor._compute_diags(ds, "netcdf")
+        ds = DataEddies().compute_diags(ds, "netcdf")
 
         assert "vmax_radius" in ds
         np.testing.assert_allclose(ds["vmax_radius"], [1.0])
+
+    def test_ocean_model_adds_nothing(self):
+        ds = xr.Dataset({"vmax_area": ("obs", [np.pi])})
+        out = DataOceanModel().compute_diags(ds, "pdf_eddies")
+
+        assert out is ds
 
 
 class TestProcessTreeDatasetObsConcat:
@@ -173,7 +178,9 @@ class TestProcessTreeDatasetObsConcat:
         )
         dts0 = [self._make_node(ds)]
 
-        out = processor._process_tree_dataset(dts0, "data", ["obs"], {"otype": "netcdf", "extra": "value"})
+        out = processor._process_tree_dataset(
+            dts0, "data", ["obs"], {"otype": "netcdf", "extra": "value"}, data_type=DataEddies()
+        )
 
         assert "vmax_radius" in out
         assert out.attrs == {"extra": "value"}

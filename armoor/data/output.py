@@ -15,7 +15,7 @@ from armoor.io import get_zarr_encoding, sort_ncs_by_suffix, write_datatree_to_z
 from armoor.misc import optimize_for_low_swap, validate_metazone_params
 import armoor.ranges as ranges
 from armoor.data import INTERP_PARAMS_USER
-from armoor.data.datatype import get_data_type_by_name
+from armoor.data.datatype import DataType, get_data_type_by_name
 from armoor.output_spec import OutputSpec
 from armoor.data.interp import (
     process_time_interpolation,
@@ -829,6 +829,7 @@ class OutputProcessor:
                             outputs_params,
                             is_climatology,
                             section_name=section_name,
+                            data_type=data_type,
                         )
                 else:
                     # Generate outputs for this metazone
@@ -841,6 +842,7 @@ class OutputProcessor:
                         ncouts,
                         outputs_params,
                         is_climatology,
+                        data_type=data_type,
                     )
 
         finally:
@@ -1239,6 +1241,7 @@ class OutputProcessor:
         outputs_params: Dict[str, Any],
         is_climatology: bool = False,
         section_name: Optional[str] = None,
+        data_type: Optional[DataType] = None,
     ) -> Dict[str, Dict[str, List[Path]]]:
         """
         Generate output files for a metazone.
@@ -1268,6 +1271,9 @@ class OutputProcessor:
         section_name
             Name of the section `fouts` was interpolated onto, if any --
             forwarded to `_process_output_type` as its own path segment.
+        data_type
+            Data type of the dataset, which adds its own diagnostics to the
+            outputs (see `DataType.compute_diags`). Ocean model by default.
 
         Returns
         -------
@@ -1292,6 +1298,7 @@ class OutputProcessor:
                 oname,
                 outputs_params,
                 section_name=section_name,
+                data_type=data_type,
             )
 
             # Add to results
@@ -1362,6 +1369,7 @@ class OutputProcessor:
         oname: str,
         outputs_params: Dict[str, Any],
         section_name: Optional[str] = None,
+        data_type: Optional[DataType] = None,
     ) -> List[Path]:
         """
         Process a specific output type.
@@ -1385,6 +1393,8 @@ class OutputProcessor:
         section_name
             Name of the section `fouts` was interpolated onto, if any --
             forwarded to `_process_sorted_group` as its own path segment.
+        data_type
+            Data type of the dataset (see `_generate_outputs`).
 
         Returns
         -------
@@ -1419,6 +1429,7 @@ class OutputProcessor:
                 name_sort,
                 prod_name,
                 section_name=section_name,
+                data_type=data_type,
             )
 
         with ThreadPoolExecutor(max_workers=n_workers) as pool:
@@ -1437,6 +1448,7 @@ class OutputProcessor:
         name_sort: str,
         prod_name: str,
         section_name: Optional[str] = None,
+        data_type: Optional[DataType] = None,
     ) -> Path:
         """
         Process a sorted group of files to create a single output.
@@ -1451,7 +1463,7 @@ class OutputProcessor:
             Metazone parameters
         output
             Output configuration (otype plus any optional output params,
-            e.g. used by `_compute_diags` for otype-specific diagnostics)
+            e.g. used by `DataType.compute_diags` for otype-specific diagnostics)
         metazone
             Metazone name
         oname
@@ -1464,6 +1476,8 @@ class OutputProcessor:
             Name of the section these files were interpolated onto, if
             any -- forwarded to `_save_datatree_output` as its own path
             segment.
+        data_type
+            Data type of the dataset (see `_generate_outputs`).
 
         Returns
         -------
@@ -1487,7 +1501,9 @@ class OutputProcessor:
             # Process each dataset in the tree
             dsouts = {}
             for ds_name in dts0[0].keys():
-                ds = self._process_tree_dataset(dts0, ds_name, list(spec.concat_along), output)
+                ds = self._process_tree_dataset(
+                    dts0, ds_name, list(spec.concat_along), output, data_type=data_type
+                )
                 self._attach_clim_range(ds, metazone, output)
                 self._attach_cbar_range(ds, metazone, output)
                 self._attach_series_range(ds, metazone, prod_name, output)
@@ -1512,7 +1528,12 @@ class OutputProcessor:
             ) from e
 
     def _process_tree_dataset(
-        self, dts0: List[Any], ds_name: str, concat_dim: List[str], output: Dict[str, Any]
+        self,
+        dts0: List[Any],
+        ds_name: str,
+        concat_dim: List[str],
+        output: Dict[str, Any],
+        data_type: Optional[DataType] = None,
     ) -> xr.Dataset:
         """
         Process a single dataset from the data tree.
@@ -1527,6 +1548,8 @@ class OutputProcessor:
             Concatenation dimensions
         output
             Output configuration (otype plus any optional output params)
+        data_type
+            Data type of the dataset (see `_generate_outputs`).
 
         Returns
         -------
@@ -1562,7 +1585,9 @@ class OutputProcessor:
         else:
             raise ArmoorError("Multi-dataset concatenation not implemented")
 
-        ds = self._compute_diags(ds, output["otype"])
+        if data_type is None:
+            data_type = get_data_type_by_name(None)
+        ds = data_type.compute_diags(ds, output["otype"])
 
         attrs = {k: v for k, v in output.items() if k != "otype"}
         ds = ds.assign_attrs(attrs)
@@ -1692,35 +1717,6 @@ class OutputProcessor:
             t1 = pd.Timestamp(ds.time.min().values)
             t2 = pd.Timestamp(ds.time.max().values)
             ds.attrs["trange"] = f"[{t1:%Y-%m-%dT%H:%M:%S}_{t2:%Y-%m-%dT%H:%M:%S}["
-        return ds
-
-    def _compute_diags(self, ds: xr.Dataset, output_type: str) -> xr.Dataset:
-        """
-        Compute any armoor.diags statistics appropriate for this output type.
-
-        Each diagnostic is added as new variable(s) in the dataset.
-
-        Parameters
-        ----------
-        ds
-            Dataset to augment.
-        output_type
-            The output's otype (e.g. ``"pdf_eddies"``).
-
-        Returns
-        -------
-        xarray.Dataset
-            `ds`, with any applicable diagnostics added.
-        """
-        from armoor.diags.eddies import compute_vars
-
-        ds = compute_vars(ds)
-
-        if output_type == "pdf_eddies":
-            from armoor.diags.eddies import pdf
-
-            ds = pdf(ds)
-
         return ds
 
     def _save_datatree_output(

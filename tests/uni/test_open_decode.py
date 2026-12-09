@@ -1353,3 +1353,15 @@ class TestPreferAdjusted:
 
         out = _prefer_adjusted(self._raw())
         np.testing.assert_array_equal(out["PSAL"], self._raw()["PSAL_ADJUSTED"])
+
+
+def test_eddy_type_has_cf_flags():
+    """eddy_type is an int8 with CF flag_values/flag_meanings, whatever the tracker"""
+    from armoor.data.open_decode import EDDY_TYPE_ATTRS, _eddy_type_var
+
+    dims, data, attrs = _eddy_type_var([-1, 1, 1])
+    assert dims == ["obs"]
+    assert data.dtype == np.int8
+    assert list(attrs["flag_values"]) == [-1, 1]
+    assert attrs["flag_meanings"] == "cyclone anticyclone"
+    assert attrs is not EDDY_TYPE_ATTRS

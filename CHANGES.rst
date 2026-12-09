@@ -204,6 +204,16 @@ Bug fixes
 Refactoring
 -----------
 
+- The eddy diagnostics of ``armoor-data`` outputs (``vmax_radius``, and the
+  pdfs of ``pdf_eddies``) are computed by ``DataEddies.compute_diags``, a
+  ``DataType`` hook that does nothing for the other data types, instead of
+  being attempted on every dataset by the generic output pipeline.
+
+- The ``eddy_type`` of the eddy detections is stored as ``int8`` with the CF
+  attributes ``flag_values`` (-1, 1) and ``flag_meanings``
+  (``cyclone anticyclone``), whatever the tracker: it was a float for
+  py-eddy-tracker and an integer for sacso and shoot.
+
 - The output types of ``armoor-comp-*`` and ``armoor-data`` are declared
   with ``armoor.output_spec.OutputSpec`` instead of dictionaries:
   ``outputs_params`` maps each otype to an ``OutputSpec(split_by=...,

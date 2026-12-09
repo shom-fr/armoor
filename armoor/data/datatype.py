@@ -56,6 +56,25 @@ class DataType:
             for fmt in cls.fmts:
                 _REGISTRY[fmt] = instance
 
+    def compute_diags(self, ds, otype):
+        """Add the diagnostics of this data type to a dataset of an output
+
+        No-op by default.
+
+        Parameters
+        ----------
+        ds : xarray.Dataset
+            Dataset of an output, once combined.
+        otype : str
+            Output type (``otype``), like ``"pdf_eddies"``.
+
+        Returns
+        -------
+        xarray.Dataset
+            `ds`, with the diagnostics added.
+        """
+        return ds
+
     def validate_load_params(self, fmt, metazones):
         """Check that metazone configs are compatible with this data type.
 
@@ -256,6 +275,30 @@ class DataEddies(DataType):
             concat_along=("obs",),
         ),
     }
+
+    def compute_diags(self, ds, otype):
+        """Add the radius of the detections, and their pdfs for ``pdf_eddies``
+
+        Parameters
+        ----------
+        ds : xarray.Dataset
+            Eddy detections of an output, once combined.
+        otype : str
+            Output type (``otype``).
+
+        Returns
+        -------
+        xarray.Dataset
+            `ds`, with `vmax_radius` added (see
+            `armoor.diags.eddies.compute_vars`), or its pdfs for
+            ``pdf_eddies`` (see `armoor.diags.eddies.pdf`).
+        """
+        from armoor.diags.eddies import compute_vars, pdf
+
+        ds = compute_vars(ds)
+        if otype == "pdf_eddies":
+            ds = pdf(ds)
+        return ds
 
 
 def get_data_type(fmt: str) -> DataType:
