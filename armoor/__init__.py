@@ -1,4 +1,28 @@
 import os
+import sys
+
+#: Environment variables that the ``armoor-*`` commands set to 1 when unset.
+#: Parallelism is achieved via multiple processes (dask workers), not
+#: threads: numba's threading layer in particular is a process-wide pool
+#: sized by NUMBA_NUM_THREADS (default os.cpu_count()), and concurrent dask
+#: worker threads running parallel numba kernels (e.g. xoa.regrid.regrid1d,
+#: see armoor.interp.vinterp) can exhaust the job's thread/process limit.
+CLI_THREAD_LIMITS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")
+
+
+def _is_cli():
+    """Whether the process is an ``armoor-*`` command"""
+    return bool(sys.argv) and os.path.basename(sys.argv[0]).startswith("armoor-")
+
+
+# This must happen before numpy and numba are imported, so here, before the
+# accessors below: importing xoa.sigma already launches the numba threads, and
+# numba refuses another NUMBA_NUM_THREADS afterwards ("Cannot set
+# NUMBA_NUM_THREADS to a different value once the threads have been
+# launched"). A library user keeps the default of numba.
+if _is_cli():
+    for _name in CLI_THREAD_LIMITS:
+        os.environ.setdefault(_name, "1")
 
 ROOTDIR = os.path.abspath(os.path.dirname(__file__))
 

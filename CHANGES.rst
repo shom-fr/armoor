@@ -173,6 +173,14 @@ Performance
 Bug fixes
 ---------
 
+- The ``armoor-*`` commands failed on their first numba compilation (e.g.
+  numbagg, through xarray's ``nanmean``) with "Cannot set NUMBA_NUM_THREADS
+  to a different value once the threads have been launched": they limited
+  OpenMP/BLAS/numba to one thread in ``armoor.cli.main``, after the
+  ``armoor`` package had imported numba and launched its threads (importing
+  ``xoa.sigma`` does). The limits are now set by the package itself, before
+  any import, for the ``armoor-*`` commands only (``armoor.CLI_THREAD_LIMITS``).
+
 - ``mapseries``: a source without depth (satellite SST, a model's 2D
   SST/SSS) now gets the "clim" row of a depth-resolved climatology (e.g.
   WOA18 with ``vlevel``), from its shallowest level. It was missing, with

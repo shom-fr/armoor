@@ -5,21 +5,9 @@ the functions that actually need them so that CLI startup is fast even on
 slow HPC parallel file-systems.
 """
 
-import os
-
-# Limit OpenMP/BLAS/numba to 1 thread per process. Must happen before
-# numpy/numba are imported anywhere: numba's threading layer in particular
-# is a lazily-initialized, process-wide singleton sized by NUMBA_NUM_THREADS
-# (default os.cpu_count()) at first use, not by later numba.set_num_threads()
-# calls -- unset, concurrent dask worker threads racing into the first call
-# to a parallel=True numba kernel (e.g. gsw/xoa.regrid.regrid1d, see
-# armoor.interp.vinterp) can each try to spin up a pool sized to every
-# CPU on the node, exhausting the job's thread/process limit.
-# Parallelism is achieved via multiple processes (dask workers), not threads.
-os.environ.setdefault("OMP_NUM_THREADS", "1")
-os.environ.setdefault("MKL_NUM_THREADS", "1")
-os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-os.environ.setdefault("NUMBA_NUM_THREADS", "1")
+# The threads of OpenMP/BLAS/numba are limited to 1 per process by the armoor
+# package itself (see armoor.CLI_THREAD_LIMITS): the entry points import it,
+# and numpy and numba with it, before this module.
 
 import json
 import logging
@@ -55,11 +43,6 @@ def _init_heavy():
     if _heavy_done:
         return
     _heavy_done = True
-    import os
-
-    for var in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'NUMBA_NUM_THREADS'):
-        os.environ.setdefault(var, '1')
-
     logging.getLogger('distributed').setLevel(logging.ERROR)
     import armoor  # noqa: F401 — registers all xarray accessors
     from xoa.cfgm import register_validation_functions
