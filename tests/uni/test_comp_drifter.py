@@ -5,6 +5,8 @@ test_comp_hydrosection.py. Unlike the other comp_* pipelines, comp_drifter
 doesn't diff comp_vars directly -- it releases a virtual particle at the
 drifter's start position/time and compares its simulated trajectory
 (oceanparcels) against the real drifter track."""
+import numpy as np
+import pandas as pd
 import pytest
 import xarray as xr
 
@@ -23,8 +25,7 @@ def register_and_reset_cf():
     xmeta.reset_cache(memory=True)
 
 
-@pytest.fixture(scope="module")
-def comp_drifter_run(tmp_path_factory):
+def run_comp_drifter(tmp_path, tbound="2026-07-03,2026-07-08", period="5d", freq="1h"):
     """Run the real comp_drifter load->coloc->preproc(parcels)->output
     pipeline once and return the path to the produced output zarr. cfg's
     otype=timeseries gets remapped internally to timeseries_drifter (see
@@ -33,7 +34,6 @@ def comp_drifter_run(tmp_path_factory):
     from armoor.cli.main import main_comp, _init_heavy
     _init_heavy()
 
-    tmp_path = tmp_path_factory.mktemp("comp_drifter_run")
     cfgfile = tmp_path / "comp_drifter.cfg"
     cfgfile.write_text(f"""
 [data]
@@ -54,10 +54,10 @@ def comp_drifter_run(tmp_path_factory):
 """)
 
     metafile = tmp_path / "metazones.cfg"
-    metafile.write_text("""
+    metafile.write_text(f"""
 [driftzone]
     name=driftzone
-    tbound=2026-07-03,2026-07-08
+    tbound={tbound}
     polygon=(45.0,-14.0),(49,-14),(49,-7.0),(45,-7.0)
 """)
 
@@ -72,7 +72,7 @@ def comp_drifter_run(tmp_path_factory):
             func_comp="comp_drifter",
             jsonfile=tmp_path / "out.json",
             request=StageRequest(("load", "coloc", "output"), nworkers=1),
-            comp_args={"period_drift": "5d", "freq_drift": "1h", "tbound": None},
+            comp_args={"period_drift": period, "freq_drift": freq, "tbound": None},
         )
         zarr_path = (
             tmp_path / "comp_drifter" / "output" / "driftzone" /
@@ -82,6 +82,11 @@ def comp_drifter_run(tmp_path_factory):
         return zarr_path
     finally:
         os.chdir(cwd)
+
+
+@pytest.fixture(scope="module")
+def comp_drifter_run(tmp_path_factory):
+    return run_comp_drifter(tmp_path_factory.mktemp("comp_drifter_run"))
 
 
 def test_pipeline_produces_finite_distance_and_direction(comp_drifter_run):
@@ -126,3 +131,20 @@ def test_timeseries_drifter_plot_renders(comp_drifter_run):
     f = Path(pc.saved_files[0])
     assert f.name == "timeseries_drifter.png"
     assert f.stat().st_size > 0
+
+
+@pytest.mark.parametrize("freq,nt", [("3h", 9), ("90min", 17), ("30min", 49)])
+def test_freq_other_than_drifter_time_step(tmp_path, freq, nt):
+    """FREQ may differ from the drifter's own (hourly) time step, and from the
+    simulation's one"""
+    path = run_comp_drifter(tmp_path, tbound="2026-07-03,2026-07-06", period="1d", freq=freq)
+    with xr.open_datatree(path) as dt:
+        diff = dt["glo12"]["comp"]["diff"].to_dataset().load()
+
+    step = pd.to_timedelta(freq) / pd.to_timedelta("1d")
+    np.testing.assert_allclose(diff["time"], np.arange(nt) * step)
+    assert bool(diff["distance"].notnull().all())
+    assert bool(diff["direction"].notnull().all())
+    # Released on the drifter track, up to the single precision of parcels
+    assert diff["distance"].values[0] < 1
+    assert (np.diff(diff["distance"].values[: nt // 2]) > 0).all()

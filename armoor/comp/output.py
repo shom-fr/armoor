@@ -133,14 +133,15 @@ def _prepare_prod_for_parcels(zprod):
 
 
 def _interpolate_ref_and_run_parcels(zref, odt, timeprod, ncprod, runtime):
-    """Interpolate reference dataset and execute Parcels simulation."""
+    """Resample the drifter at the `odt` time step and execute Parcels simulation."""
     with xr.open_dataset(zref) as dsref:
         dsref_update = dsref.reset_coords(["lon", "lat"]).drop("depth").interp.tfreq(odt)
     zref = str(zref)
-    dsref_update = dsref_update.compute()
-    write_dataset_to_zarr(
-        dsref_update, zref.replace(".zarr", "_tmp.zarr"), mode="w", consolidated=True, compute=True
-    )
+    dsref_update = dsref_update.set_coords(["lon", "lat"]).compute()
+    # The resampled drifter replaces the original one, so that its positions
+    # are those of the simulation, both for the releases and the comparison.
+    shutil.rmtree(zref)
+    write_dataset_to_zarr(dsref_update, zref, mode="w", consolidated=True, compute=True)
     timeref = [
         float((pd.to_datetime(time) - pd.to_datetime(EPOCH)) / pd.to_timedelta("1s")) - timeprod[0]
         for time in dsref_update.time.values
@@ -181,7 +182,8 @@ def preproc_comp_drifter(zins, odt, runtime=None):
         ``{drifter_name: {prod_name: [ref_zarr, prod_zarr]}}`` as produced
         by colocation.
     odt : timedelta or str
-        Output timestep for the particle-tracking simulation.
+        Output timestep for the particle-tracking simulation, at which the
+        drifter positions are resampled.
     runtime : timedelta or str, optional
         Simulation runtime; defaults to the product's own time span.
 

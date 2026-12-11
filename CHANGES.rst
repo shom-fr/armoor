@@ -178,6 +178,11 @@ Performance
 Bug fixes
 ---------
 
+- ``armoor-comp-drifter`` crashed when ``FREQ`` was not the time step of the
+  drifter data (hourly). The drifter positions are now resampled at the
+  ``FREQ`` time step before the simulation, and the integration step (one
+  hour) is shortened when it does not divide ``FREQ``.
+
 - The ``armoor-*`` commands failed on their first numba compilation (e.g.
   numbagg, through xarray's ``nanmean``) with "Cannot set NUMBA_NUM_THREADS
   to a different value once the threads have been launched": they limited
