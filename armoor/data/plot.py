@@ -13,6 +13,7 @@ from tqdm import tqdm
 from functools import partial
 from matplotlib.collections import LineCollection
 from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.dates import DateFormatter
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 from xoa.plot import plot_minimap, plot_ts, plot_flow
 from xoa import geo as xgeo
@@ -29,6 +30,7 @@ from armoor.plot import (
     determine_figsize,
     get_map_aspect_ratio,
     get_intuitive_bins,
+    get_x_label_units,
 )
 from armoor.data.datatype import (
     DataEddies,
@@ -1748,10 +1750,10 @@ class PlotEddies(_PlotDataBase):
 
         # Define grid resolution
         lat_bins = np.arange(
-            dse.y_cen.min().values, dse.y_cen.max().values + map_boxsize, map_boxsize
+            dse.y_vmax_contour.min().values, dse.y_vmax_contour_vmax_contour.max().values + map_boxsize, map_boxsize
         )
         lon_bins = np.arange(
-            dse.x_cen.min().values, dse.x_cen.max().values + map_boxsize, map_boxsize
+            dse.x_vmax_contour.min().values, dse.x_vmax_contour.max().values + map_boxsize, map_boxsize
         )
 
         # Split by eddy_type
@@ -1818,9 +1820,9 @@ class PlotEddies(_PlotDataBase):
         time_title, time_figname = format_time_label(dse.attrs, ds=dse)
 
         unwanted_vars = DataEddies.outputs_params['histogram_eddies']['unwanted_vars']
-        vars = [var for var in dse.data_vars if not any(x in var for x in unwanted_vars)]
+        variables = [var for var in dse.data_vars if not any(var.endswith(x) for x in unwanted_vars)]
 
-        for var in vars:
+        for var in variables:
             all_data = np.concatenate([dsa[var], dsc[var]])
             bins = get_intuitive_bins(all_data)
             del all_data
@@ -1839,14 +1841,9 @@ class PlotEddies(_PlotDataBase):
                 alpha=0.8,
                 align='left',
             )
-
-            label = var
-            if any(k in dse[var].attrs for k in ['unit', 'units']):
-                k = next((k for k in ['unit', 'units'] if k in dse[var].attrs.keys()), None)
-                label += f" [{dse[var].attrs[k]}]"
-                del k
-
-            ax.set_xlabel(label)
+            
+            xlabel = get_x_label_units(dse, var)
+            ax.set_xlabel(xlabel)
             ax.set_xticks(bins[:-1])
             ax.set_ylabel('Number of eddies')
             ax.set_yticks(get_intuitive_bins(ax.get_yticks()))
@@ -1858,6 +1855,7 @@ class PlotEddies(_PlotDataBase):
             )
 
             self.save_figure(f, figname)
+    
 
     def timeseries_eddies(self):
         """
@@ -1865,7 +1863,8 @@ class PlotEddies(_PlotDataBase):
 
         """
         dse = self.dt.children["data"].to_dataset()
-
+        
+        f, ax = plt.subplots(nrows=1, figsize=(10, 6), dpi=200)
         # In any case, the concat-obs option from datatype groups every ranges into one dataset
         if "trange_seq" in dse.attrs:
             trange_seq = dse.attrs["trange_seq"]
@@ -1876,30 +1875,28 @@ class PlotEddies(_PlotDataBase):
                 bins = np.concatenate(
                     (
                         bins,
-                        np.asarray(
-                            [
-                                time_max,
-                            ]
-                        ),
+                        np.asarray([time_max])
                     )
                 )  # always include tmax in bins
+            grouped = dse.obs.groupby_bins('time', bins, right=False)
+            counts = grouped.count()
+            counts = counts.where(counts==counts,0)
+            xvals = bins[:-1] + np.diff(bins) / 2
+            del bins, grouped          
             time_title = f'time range {trange_seq}'
             time_figname = f'_trange{trange_seq}'
+            ax.set_xticks(xvals)
+            ax.set_xticklabels(xvals)
         else:
-            bins = np.unique(dse.time)
+            xvals, counts = np.unique(dse.time, return_counts=True)
             time_title, time_figname = format_time_label(dse.attrs, ds=dse)
-
-        groups = dse.groupby_bins('time', bins).groups
-        counts = [len(k) for k in groups.values()]
-        del groups
-
-        f, ax = plt.subplots(nrows=1, figsize=(10, 6), dpi=200)
+        
         title = dse.data_name + ' - ' + time_title
         f.suptitle(title, y=0.95, fontsize=15, fontweight='bold')
-
-        ax.plot(bins[:-1] + np.diff(bins) / 2, counts, color='#01153E', alpha=0.8)
+        ax.plot(xvals, counts, color='#01153E', alpha=0.8, marker='.')
         ax.grid(axis='y', alpha=0.2)
         ax.xaxis.set_tick_params(labelrotation=45)
+        ax.xaxis.set_major_formatter(DateFormatter("%Y-%m-%dT%H:%M"))
         xlabel = 'Time'
         if "trange_seq" in dse.attrs:
             xlabel += f' [{trange_seq} range]'
@@ -1916,8 +1913,8 @@ class PlotEddies(_PlotDataBase):
 
         time_title, time_figname = format_time_label(dse.attrs, ds=dse)
 
-        vars = [var for var in dse.data_vars if 'pdf_A' in var]
-        for var in vars:
+        variables = [var for var in dse.data_vars if 'pdf_A' in var]
+        for var in variables:
             plt.style.use('default')
             f, ax = plt.subplots(nrows=1, ncols=1, figsize=(7, 6), dpi=200)
             f.suptitle(
@@ -1928,13 +1925,8 @@ class PlotEddies(_PlotDataBase):
             )
             ax.grid(axis='y', linestyle='--', alpha=0.5, color='black')
 
-            label = f'{var[:-6]}'
-            if any(k in dse[var].attrs for k in ['unit', 'units']):
-                label += (
-                    f" [{next((k for k in ['unit', 'units'] if k in dse[var].attrs.keys()), None)}]"
-                )
-
-            ax.set_xlabel(label)
+            xlabel = get_x_label_units(dse, var)
+            ax.set_xlabel(xabel)
             ax.set_ylabel('Density')
 
             ax.plot(

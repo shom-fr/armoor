@@ -358,13 +358,14 @@ def save_datasets(dsprod: xr.Dataset, dirout: Path, prod_name: str, ofmt: list) 
     """
     ncname = dsprod.range.suffix
     ncout_prod = dirout / f"prod{ncname}.zarr"
-    if dsprod.attrs["data_type"] == "eddies":
+    if dsprod.attrs.get("data_type") == "eddies":
         # 'eddy_type' var is made of strings and not supported by .chunk('auto')
         # This block helps to bypass this exception
-        eddy_type = dsprod.eddy_type
-        dsprod = dsprod.drop_vars("eddy_type")
-        dsprod = dsprod.chunk("auto")
-        dsprod["eddy_type"] = eddy_type
+        if "eddy_type" in dsprod:
+            eddy_type = dsprod.eddy_type
+            dsprod = dsprod.drop_vars("eddy_type")
+            dsprod = dsprod.chunk("auto")
+            dsprod["eddy_type"] = eddy_type
     else:
         dsprod = dsprod.chunk("auto")
     encoding = get_zarr_encoding(dsprod)

@@ -283,7 +283,7 @@ class DataEddies(DataType):
             ),
         "histogram_eddies": OutputSpec(
             split_by=("time",),
-            unwanted_vars=("pdf", "center", "contour", "eddy_type"),
+            unwanted_vars=("_pdf", "_cen", "_contour", "eddy_type"),
             ),
         "timeseries_eddies": OutputSpec(
             concat_along=("obs",),
