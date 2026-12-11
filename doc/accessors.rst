@@ -75,7 +75,9 @@ Supported filter keys for :meth:`~armoor.accessors.filters.FiltersAccessor.combi
    * - ``tide``
      - Apply a tidal filter (``"demerliac"``, ``"godin"``, …)
    * - ``tresample``
-     - Resample in time to the given frequency string (e.g. ``"1D"``)
+     - Average in time over the given frequency string (e.g. ``"1D"``), the
+       times being the centers of the periods; nothing is done when the time
+       step of the data is longer
    * - ``tsmooth``
      - Gaussian temporal smoothing over the given frequency window
    * - ``oceanvars``

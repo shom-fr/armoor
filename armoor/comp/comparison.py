@@ -742,8 +742,8 @@ class CompDrifter(_ForcedDepthVLevelMixin, Comparison):
             dsparti = dsprod.isel(trajectory_parcels=iptc)
             dsparti = dsparti.where(dsparti.time.notnull(), drop=True)
             dsparti = dsparti.swap_dims({"obs_parcels": "time"})
-            dsparti = dsparti.sel(time=slice(dsref.time.min(), dsref.time.max()))
-            # Both have the same time step: see preproc_comp_drifter
+            # Same time step, see preproc_comp_drifter, but maybe missing times
+            dsparti = dsparti.sel(time=dsparti.time.isin(dsref.time))
             dsdrift = dsref.sel(time=dsparti.time)
             dist = haversine(dsdrift.lon, dsdrift.lat, dsparti.lon, dsparti.lat)
             bear_drift = bearing(

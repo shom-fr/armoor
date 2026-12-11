@@ -179,9 +179,17 @@ Bug fixes
 ---------
 
 - ``armoor-comp-drifter`` crashed when ``FREQ`` was not the time step of the
-  drifter data (hourly). The drifter positions are now resampled at the
-  ``FREQ`` time step before the simulation, and the integration step (one
-  hour) is shortened when it does not divide ``FREQ``.
+  drifter data (hourly). The drifter positions are now averaged over periods
+  of ``FREQ``, centered on the times of the simulation, and the integration
+  step (one hour) is shortened when it does not divide ``FREQ``.
+
+- The times of the data averaged by ``tresample`` (metazones) or
+  ``armoor-filters-time --resample`` are now the centers of the periods, not
+  their start. Below one day, the periods are centered on the multiples of
+  the frequency; daily and monthly means keep the calendar periods. Nothing
+  is done when the time step of the data is longer than the frequency,
+  instead of adding empty times: ``armoor-comp-drifter`` had most of its
+  model currents empty with ``tresample=3h`` and a daily model.
 
 - The ``armoor-*`` commands failed on their first numba compilation (e.g.
   numbagg, through xarray's ``nanmean``) with "Cannot set NUMBA_NUM_THREADS

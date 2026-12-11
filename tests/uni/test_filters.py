@@ -387,6 +387,46 @@ class TestArmoorFilters:
         assert result is not None
         assert isinstance(result, xr.Dataset)
 
+    @pytest.mark.parametrize(
+        "step,freq,expected",
+        [
+            # centered on the multiples of freq
+            ("1h", "1h", ["2026-07-03T00:00", "2026-07-03T01:00"]),
+            ("1h", "3h", ["2026-07-03T00:00", "2026-07-03T03:00"]),
+            # calendar periods
+            ("1h", "1D", ["2026-07-03T12:00", "2026-07-04T12:00"]),
+            ("1D", "1D", ["2026-07-03T12:00", "2026-07-04T12:00"]),
+            ("1D", "MS", ["2026-07-16T12:00", "2026-08-16T12:00"]),
+            ("1D", "ME", ["2026-07-15T12:00", "2026-08-15T12:00"]),
+        ],
+    )
+    def test_tresample_times(self, step, freq, expected):
+        """The times are the centers of the periods"""
+        times = pd.date_range("2026-07-03", periods=96, freq=step)
+        ds = xr.Dataset({"var1": ("time", np.arange(96.0))}, coords={"time": times})
+        ds.time.attrs["standard_name"] = "time"
+        result = ArmoorFilters.tresample(ds, freq=freq)
+        np.testing.assert_array_equal(
+            result.time[:2], np.array(expected, dtype="datetime64[ns]")
+        )
+        assert result.time.attrs["standard_name"] == "time"
+
+    @pytest.mark.parametrize("step,freq", [("1D", "3h"), ("1h", "30min"), ("MS", "1D")])
+    def test_tresample_longer_step(self, step, freq):
+        """Nothing is done when the time step is longer than freq"""
+        times = pd.date_range("2026-07-01", periods=10, freq=step)
+        ds = xr.Dataset({"var1": ("time", np.arange(10.0))}, coords={"time": times})
+        xr.testing.assert_identical(ArmoorFilters.tresample(ds, freq=freq), ds)
+
+    def test_tresample_values(self):
+        """The mean is that of the data around each time, or of the day"""
+        times = pd.date_range("2026-07-03", periods=96, freq="1h")
+        ds = xr.Dataset({"var1": ("time", np.arange(96.0))}, coords={"time": times})
+        result = ArmoorFilters.tresample(ds, freq="3h").sel(time="2026-07-03T03:00")
+        np.testing.assert_allclose(result.var1, 3.0)
+        result = ArmoorFilters.tresample(ds, freq="1D").sel(time="2026-07-03T12:00")
+        np.testing.assert_allclose(result.var1, np.arange(24).mean())
+
     def test_tsmooth(self, sample_ds_with_depth):
         """Test tsmooth static method."""
         # Note: Since tsmooth is @dask.delayed, we need to call .compute()
