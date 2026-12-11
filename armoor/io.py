@@ -58,6 +58,24 @@ def find_valid_chunk_size(dim_size: int, current_first_chunk: int) -> int:
     return dim_size
 
 
+def _get_fill_value(dtype):
+    """Fill value to write for a data type
+
+    Parameters
+    ----------
+    dtype: numpy.dtype
+
+    Returns
+    -------
+    int or None
+        -99999, or None (no fill value) for the integer types too small to
+        hold it, like the int8 flags
+    """
+    if np.issubdtype(dtype, np.integer) and np.iinfo(dtype).min > -99999:
+        return None
+    return -99999
+
+
 def auto_fix_zarr_encoding(ds: xr.Dataset, verbose: bool = True) -> xr.Dataset:
     """
     Automatically fix every zarr encoding issue on a dataset.
@@ -193,7 +211,7 @@ def auto_fix_zarr_encoding(ds: xr.Dataset, verbose: bool = True) -> xr.Dataset:
                 safe_encoding[encod] = e
         if var_name == "time":
             safe_encoding["dtype"] = np.float64
-        safe_encoding["_FillValue"] = -99999
+        safe_encoding["_FillValue"] = _get_fill_value(da_fixed.dtype)
         encoding[var_name] = safe_encoding
         da_fixed.encoding = safe_encoding
         for key, val in list(da_fixed.attrs.items()):
@@ -820,39 +838,31 @@ def is_period_file(nc):
     return bool(res["time"]) and res["time"].startswith("period_")
 
 
-def sort_ncs_by_suffix(ncs: List[str], sort_dim=["time", "z"]) -> Dict[str, List[str]]:
-    """Sort a list of NetCDF files by their suffix."""
+def sort_ncs_by_suffix(ncs: List[str], sort_dim=("time", "z")) -> Dict[str, List[str]]:
+    """Group files by the suffix of their time and/or vertical range
+
+    Parameters
+    ----------
+    ncs: list
+        File paths
+    sort_dim: sequence of {"time", "z"}, None
+        Range dimensions to group by. With none, all the files are in a
+        single group.
+
+    Returns
+    -------
+    dict
+        Files by group name: the time and/or vertical suffixes joined by "_",
+        or ``"None"`` when a file has none of them.
+    """
+    dims = set(sort_dim or ())
     ncouts = {}
     for nc in ncs:
         res = _range_info_from_staged(nc)
         if res is None:
             res = extract_suffix_from_filename(str(nc))
-
-        if sort_dim == ["time", "z"]:
-            if res.get("time") and res.get("z"):
-                suff = f"{res['time']}_{res['z']}"
-            elif not res.get("time") and res.get("z"):
-                suff = f"{res['z']}"
-            elif res.get("time") and not res.get("z"):
-                suff = f"{res['time']}"
-            else:
-                suff = "None"
-        elif sort_dim == ["z"]:
-            if res.get("z"):
-                suff = f"{res['z']}"
-            else:
-                suff = "None"
-        elif sort_dim == ["time"]:
-            if res.get("time"):
-                suff = f"{res['time']}"
-            else:
-                suff = "None"
-        else:
-            suff = "None"
-
-        if not ncouts.get(suff):
-            ncouts[suff] = []
-
-        ncouts[suff].append(nc)
+        parts = [res[dim] for dim in ("time", "z") if dim in dims and res.get(dim)]
+        suff = "_".join(f"{part}" for part in parts) or "None"
+        ncouts.setdefault(suff, []).append(nc)
 
     return ncouts

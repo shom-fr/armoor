@@ -52,7 +52,8 @@ def show_png(path):
 #
 # ``data.cfg`` has two sources: ``woa18`` (``fmt=woa18``, ``ref=True``, a
 # glob matching all three ``decav`` files at once) and ``glo12`` (the
-# model).
+# model). ``variables=ptemp`` restricts the figures to the potential
+# temperature (by default the salinity is drawn too).
 #
 # .. literalinclude:: 09_comp_clim_data.cfg
 #    :language: ini
@@ -94,7 +95,8 @@ print(sorted(os.listdir(workdir)))
 # ``armoor-comp-sst``/``-models``.
 
 subprocess.run(
-    ["armoor-comp-clim", "climzone", "comp_clim.cfg", "--jsonfile", "ncs.json"],
+    ["armoor-comp-clim", "climzone", "comp_clim.cfg", "--jsonfile", "ncs.json",
+     "--nworkers", "2"],
     cwd=workdir,
     check=True,
 )
@@ -128,7 +130,7 @@ print(png_paths)
 # Timeseries
 # ~~~~~~~~~~~~~
 #
-# One stats PNG per variable (``ptemp``, ``sal``), month 6 to month 7 on
+# One stats PNG per variable (here only ``ptemp``), month 6 to month 7 on
 # the x-axis instead of a real date range.
 
 stats_png = next(p for p in png_paths if "timeseries_stats_ptemp_" in p)
@@ -147,7 +149,7 @@ map_png = next(p for p in png_paths if "map_ptemp_bias_" in p)
 show_png(map_png)
 
 # %%
-map_png = next(p for p in png_paths if "map_sal_bias_" in p)
+map_png = next(p for p in png_paths if "map_ptemp_rmse_" in p)
 show_png(map_png)
 
 # %%

@@ -7,6 +7,11 @@ Develop
 New features
 ------------
 
+- Added a ``variables`` option to each ``[outputs]`` block of the
+  ``armoor-comp-*`` configuration: only the figures of these variables are
+  drawn (default: all of them). The tutorials use it, along with shorter
+  periods, to draw only a few figures per output and keep the Read the Docs
+  build within its time limit.
 - Added ``armoor-comp-alti``: new comparison of model ``ssh`` outputs against
   altimetry products (``fmt=cmems_alti_duacs``), on ``ssh`` (adt for the
   satellite), ``sla``, Eddy Kinetic Energy from sla (``eke``), Kinetic Energy
@@ -63,6 +68,36 @@ New features
 
 Breaking changes
 ----------------
+
+- ``armoor-comp-*``: the ``mean`` and ``std`` of the product and of the
+  reference only use the samples that are valid in both of them, like
+  ``bias``, ``rmse``, ``rmsec`` and ``corr``. They change where only one of
+  them has missing values.
+- ``armoor-comp-models`` and ``armoor-data`` on model outputs (``hycom``,
+  ``croco``, ``croco_xios``, ``cmems_model``, ``arpege_insta``): the
+  statistics are weighted by the layer thickness and the horizontal cell
+  size along the reduced dimensions (``Comparison.stats_weighted`` and
+  ``DataType.stats_weighted``). The vertical is only weighted on the native
+  levels of a model: not after a vertical regridding (``vlevel``,
+  ``vfreq``), which ``armoor.interp.vinterp`` now marks with the ``vinterp``
+  attribute; with ``vrange``, the dataset interpolated onto the levels of
+  the other one keeps them weighted. Observations, gridded ones included
+  (SST L4, WOA18, Bobyclim), are not weighted, and neither are points
+  without a grid nor a dimension of one element.
+
+- ``armoor-comp-*``: each output group is saved in a single
+  ``<sort_key>/all.zarr`` holding one node per product, for every otype. The
+  otypes that were not declared ``"output": "merge"`` (``maps``,
+  ``diagdisp_glob``, ``diagdisp_sel``, ``mvprofiles``, ``mdiagts``,
+  ``maps_current_drifter``, ``maps_trajectory_drifter``) used to write one
+  ``<sort_key>/<product>.zarr`` per product instead. The plots already looped
+  over the products of a store, so they are unchanged, but there is one plot
+  task per group instead of one per product.
+
+- ``armoor-data``: an output group that cannot be processed now fails the
+  output stage with an ``ArmoorError`` naming the output, the group, the
+  metazone and the product. It used to be logged and skipped, which only left
+  a figure missing and let the run, and the integration tests, succeed.
 
 - Argo: the ``X_ADJUSTED`` variables are now always preferred to the raw
   ones where defined (QC following the same choice). ``temp`` used to come
@@ -143,6 +178,14 @@ Performance
 Bug fixes
 ---------
 
+- The ``armoor-*`` commands failed on their first numba compilation (e.g.
+  numbagg, through xarray's ``nanmean``) with "Cannot set NUMBA_NUM_THREADS
+  to a different value once the threads have been launched": they limited
+  OpenMP/BLAS/numba to one thread in ``armoor.cli.main``, after the
+  ``armoor`` package had imported numba and launched its threads (importing
+  ``xoa.sigma`` does). The limits are now set by the package itself, before
+  any import, for the ``armoor-*`` commands only (``armoor.CLI_THREAD_LIMITS``).
+
 - ``mapseries``: a source without depth (satellite SST, a model's 2D
   SST/SSS) now gets the "clim" row of a depth-resolved climatology (e.g.
   WOA18 with ``vlevel``), from its shallowest level. It was missing, with
@@ -198,6 +241,39 @@ Bug fixes
 
 Refactoring
 -----------
+
+- The datasets of an output group are combined by a single function,
+  ``armoor.combine.combine``, for both ``armoor-comp-*`` and ``armoor-data``,
+  which had their own implementations. ``armoor-data`` thus gets the handling
+  of the whole-window averages and of the variables of different dimensions
+  of ``armoor-comp-*``, and its list of ``vrange`` attributes has no
+  duplicates. In both, the ``trange`` attribute spans all the time steps only
+  when the datasets come from several time ranges; it is kept otherwise.
+
+- The eddy diagnostics of ``armoor-data`` outputs (``vmax_radius``, and the
+  pdfs of ``pdf_eddies``) are computed by ``DataEddies.compute_diags``, a
+  ``DataType`` hook that does nothing for the other data types, instead of
+  being attempted on every dataset by the generic output pipeline.
+
+- The ``eddy_type`` of the eddy detections is stored as ``int8`` with the CF
+  attributes ``flag_values`` (-1, 1) and ``flag_meanings``
+  (``cyclone anticyclone``), whatever the tracker: it was a float for
+  py-eddy-tracker and an integer for sacso and shoot.
+
+- The output types of ``armoor-comp-*`` and ``armoor-data`` are declared
+  with ``armoor.output_spec.OutputSpec`` instead of dictionaries:
+  ``outputs_params`` maps each otype to an ``OutputSpec(split_by=...,
+  concat_along=..., stats_over=..., include_period=..., requires=...,
+  conflicts=...)``. The former ``sort``, ``concat``, ``stat``, ``period``,
+  ``mparams_pro`` and ``mparams_con`` keys are renamed after what they do. A
+  misspelled parameter or an unsupported dimension raises an error at import,
+  and a ``Comparison`` or ``DataType`` subclass still declaring a dictionary is
+  refused when it is defined. The otypes handled by hard-coded lists now
+  declare it: ``per_profile`` (``uvprofiles``, ``udiagts``),
+  ``keep_unmerged`` (the same and ``sections``), ``member_mean_only``
+  (``timeseries``). ``comp_drifter`` no longer declares its parcels
+  preprocessing as a fake ``"preproc"`` output: ``Comparison.preproc`` is
+  called for every comparison and does nothing by default.
 
 - ``armoor.interp.grid2loc`` (and so ``grid2section``, the ``cloud`` colocation
   and ``armoor-interp-horizontal --cloud/--section``) interpolates with

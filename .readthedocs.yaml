@@ -2,9 +2,9 @@
 # See https://docs.readthedocs.com/platform/en/stable/config-file/v2.html
 #
 # armoor's dependencies (cartopy, parcels, ...) come
-# from conda-forge, so the doc is built in the same conda environment as the
-# CI (environment.yml), then armoor itself is pip-installed (editable) with
-# its [doc] extras. sphinx-gallery executes tutorials/*.py at build time, using the
+# from conda-forge, so the doc is built in a conda environment close to the
+# CI's (doc/environment.yml, a lighter copy of environment.yml), then armoor
+# itself is pip-installed (editable) with its [doc] extras. sphinx-gallery executes tutorials/*.py at build time, using the
 # sample data shipped in the repository.
 
 version: 2
@@ -27,22 +27,15 @@ build:
       # Force cartopy's Natural Earth shapefile download before the
       # tutorials plot maps.
       - python -c "import cartopy.feature as cfeature; list(cfeature.LAND.geometries())"
-      # One tutorial per Sphinx process: all of them in the same process
-      # stall RTD's container until the build is killed, while each runs fine
-      # on its own. Each command only runs sphinx-gallery on one tutorial and
+      # Run the tutorials in three Sphinx processes: RTD kills the build at 15
+      # min and prints a command's output only once it returns, so a single
+      # process would leave no log, while one per tutorial wastes its startup
+      # time. Each command only runs sphinx-gallery on the given tutorials and
       # stops; the html build below then reuses their outputs (md5 cache).
       # See ARMOOR_GALLERY_ONLY in doc/conf.py. Keep in sync with tutorials/.
-      - ARMOOR_GALLERY_ONLY=01_mooring_dataset python -m sphinx -T -b html -d _build/doctrees -D language=en doc $READTHEDOCS_OUTPUT/html
-      - ARMOOR_GALLERY_ONLY=02_gridded_model python -m sphinx -T -b html -d _build/doctrees -D language=en doc $READTHEDOCS_OUTPUT/html
-      - ARMOOR_GALLERY_ONLY=03_data_config python -m sphinx -T -b html -d _build/doctrees -D language=en doc $READTHEDOCS_OUTPUT/html
-      - ARMOOR_GALLERY_ONLY=04_comp_config python -m sphinx -T -b html -d _build/doctrees -D language=en doc $READTHEDOCS_OUTPUT/html
-      - ARMOOR_GALLERY_ONLY=05_comp_sst python -m sphinx -T -b html -d _build/doctrees -D language=en doc $READTHEDOCS_OUTPUT/html
-      - ARMOOR_GALLERY_ONLY=06_comp_drifter python -m sphinx -T -b html -d _build/doctrees -D language=en doc $READTHEDOCS_OUTPUT/html
-      - ARMOOR_GALLERY_ONLY=07_comp_mooring python -m sphinx -T -b html -d _build/doctrees -D language=en doc $READTHEDOCS_OUTPUT/html
-      - ARMOOR_GALLERY_ONLY=08_comp_models python -m sphinx -T -b html -d _build/doctrees -D language=en doc $READTHEDOCS_OUTPUT/html
-      - ARMOOR_GALLERY_ONLY=09_comp_clim python -m sphinx -T -b html -d _build/doctrees -D language=en doc $READTHEDOCS_OUTPUT/html
-      - ARMOOR_GALLERY_ONLY=10_comp_hydrosection python -m sphinx -T -b html -d _build/doctrees -D language=en doc $READTHEDOCS_OUTPUT/html
-      - ARMOOR_GALLERY_ONLY=11_comp_alti python -m sphinx -T -b html -d _build/doctrees -D language=en doc $READTHEDOCS_OUTPUT/html
+      - ARMOOR_GALLERY_ONLY=01_mooring_dataset,02_gridded_model,03_data_config,04_comp_config python -m sphinx -T -b html -d _build/doctrees -D language=en doc $READTHEDOCS_OUTPUT/html
+      - ARMOOR_GALLERY_ONLY=05_comp_sst,06_comp_drifter,07_comp_mooring,08_comp_models python -m sphinx -T -b html -d _build/doctrees -D language=en doc $READTHEDOCS_OUTPUT/html
+      - ARMOOR_GALLERY_ONLY=09_comp_clim,10_comp_hydrosection,11_comp_alti python -m sphinx -T -b html -d _build/doctrees -D language=en doc $READTHEDOCS_OUTPUT/html
     build:
       html:
         # Sphinx under a memory watchdog: when the container reaches its
@@ -52,7 +45,7 @@ build:
         - bash tools/rtd_build_html.sh
 
 conda:
-  environment: environment.yml
+  environment: doc/environment.yml
 
 sphinx:
   configuration: doc/conf.py

@@ -13,32 +13,30 @@ import pandas as pd
 import xarray as xr
 from collections import defaultdict
 
-from armoor import ArmoorError
 from armoor.io import (
     is_period_file,
     sort_ncs_by_suffix,
     write_dataset_to_zarr,
     write_datatree_to_zarr,
 )
-from armoor.ranges import PERIOD_DIM
-from armoor.comp import GROUP_SUFFIX
+from armoor.combine import combine, concat_then_merge  # noqa: F401 (re-exported)
 from armoor.comp.comparison import Comparison, get_comparison
 from armoor.comp.stats import StatsComp
 from armoor.data.load import StagedDataset
+from armoor.output_spec import OutputSpec
 import armoor  # noqa: F401 — registers all xarray accessors
 from armoor.diags.parcels import Parcels
 
 logger = logging.getLogger(__name__)
 
 DATA_TYPES = ("prod", "ref", "comp")
-# Otypes whose plots only use the member-averaged product (or just its attrs)
-# from the "prod/data" node -- see plot.timeseries_stats/timeseries_sel. For
-# these, StatsComp stores the member mean instead of the raw member-resolved
-# dataset, which would otherwise be concatenated and kept in memory for every
-# product (time x z x member, ~60 GB per product on a comp_argo run).
-MEMBER_AVERAGED_DATA_OTYPES = ("timeseries",)
-# Otypes made of one entry per profile, with the closest member.
-PROFILE_OTYPES = ("uvprofiles", "udiagts")
+# The otypes whose plots only use the member-averaged product (or just its
+# attrs) from the "prod/data" node declare OutputSpec.member_mean_only (see
+# plot.timeseries_stats/timeseries_sel): StatsComp stores the member mean
+# instead of the raw member-resolved dataset, which would otherwise be
+# concatenated and kept in memory for every product (time x z x member,
+# ~60 GB per product on a comp_argo run). The otypes made of one entry per
+# profile, with the closest member, declare OutputSpec.per_profile.
 EPOCH = "1950-01-01"
 # Number of output stores written at the same time, over all the otypes of
 # the run. Writing a store is bound by the latency of the file system (about
@@ -232,89 +230,6 @@ def preproc_comp(func_comp, ncs, **kwargs):
     return get_comparison(func_comp).preproc(ncs, **kwargs)
 
 
-def concat_then_merge(datasets, dim="time"):
-    """
-    Merge and concatenate a list of heterogeneous xarray datasets.
-
-    This function is designed for datasets that may contain variables
-    with different dimension structures (e.g., (time, z, member) and
-    (time, member)). It ensures a safe combination by:
-
-    1. Grouping datasets by the dimensional structure of their variables
-    2. Concatenating datasets within each homogeneous group along a given dimension
-    3. Merging the resulting grouped datasets into a single Dataset
-
-    Parameters
-    ----------
-    datasets : list of xr.Dataset
-        List of xarray datasets to be combined. Each dataset may contain
-        variables with different dimensionalities.
-    dim : str, optional
-        Dimension along which to concatenate datasets (default is "time").
-
-    Returns
-    -------
-    xr.Dataset
-        A single merged dataset containing all variables concatenated
-        along the specified dimension where applicable.
-
-    Notes
-    -----
-    - Variables sharing the same dimensional structure are concatenated
-      together.
-    - Variables with different dimensions are handled in separate groups
-      and merged afterward. Groups whose length along `dim` doesn't match
-      the dominant group (e.g. mld vs. vertical-range-split ptemp/sal) get
-      their dim/coord names suffixed with `GROUP_SUFFIX` so they still
-      merge in without a bogus label alignment or being dropped.
-    - This is particularly useful for oceanographic or atmospheric datasets
-      with mixed 2D/3D variables.
-
-    """
-
-    groups = defaultdict(list)
-
-    for ds in datasets:
-        signature = tuple(sorted(frozenset(ds[var].dims) for var in ds.data_vars))
-        groups[signature].append(ds)
-
-    concat_groups = [xr.concat(dss, dim=dim, combine_attrs="override") for dss in groups.values()]
-
-    if len(concat_groups) > 1:
-        # Variables with a dims signature that doesn't include the vertical
-        # ranging axis (e.g. mld, which has no "z" dim) only get one
-        # sub-dataset per real time step, while variables split per
-        # vertical-range bin (e.g. ptemp, sal) get one per bin -- all
-        # sharing the same timestamp. Their concatenated groups then have
-        # mismatched lengths along `dim` with duplicate coordinate values,
-        # which xr.merge cannot align by label. Rather than dropping the
-        # minor group(s) (which would silently lose e.g. mld from every
-        # plot/output built on this otype), give them private dim/coord
-        # names so every variable survives the merge; diagdisp() and
-        # friends only care about raw values, not dim/coord names.
-        max_len = max(cg.sizes[dim] for cg in concat_groups)
-        dominant = [cg for cg in concat_groups if cg.sizes[dim] == max_len]
-        minor = [cg for cg in concat_groups if cg.sizes[dim] != max_len]
-        shared_names = set().union(*(set(cg.dims) | set(cg.variables) for cg in dominant))
-        renamed_minor = []
-        for i, cg in enumerate(minor):
-            overlap = shared_names & (set(cg.dims) | set(cg.variables))
-            if overlap:
-                logger.debug(
-                    "concat_then_merge: renaming %s on group %s "
-                    "(vars=%s) to avoid a '%s' cardinality mismatch",
-                    sorted(overlap),
-                    i,
-                    list(cg.data_vars),
-                    dim,
-                )
-                cg = cg.rename({name: f"{name}{GROUP_SUFFIX}{i}" for name in overlap})
-            renamed_minor.append(cg)
-        concat_groups = dominant + renamed_minor
-
-    return xr.merge(concat_groups, combine_attrs="override")
-
-
 def _link_output(path, source, output):
     """Link an output file of the otype `source` in the directory of `output`.
 
@@ -413,7 +328,7 @@ class OutputProcessor:
             return {output: {metazone: []}}
 
         # Get output parameters and initialize result structure
-        output_params = self.comparison.outputs_params[output]
+        spec = self.comparison.outputs_params[output]
         ncouts = {output: {metazone: []}}
         ref_ncins = mparams.get("ncins")
 
@@ -422,16 +337,16 @@ class OutputProcessor:
             logger.info(f"Process {output} for {ref_name}")
 
             # Sort and organize input files
-            sorted_prods = self._sort_products(prods, output_params)
+            sorted_prods = self._sort_products(prods, spec)
 
             # Generate statistics and comparisons
             processed_datasets = self._generate_statistics_and_comparisons(
-                sorted_prods, mparams, output_params, output
+                sorted_prods, mparams, spec, output
             )
             # Save outputs
             staged = StagedDataset("", metazone=metazone, comp_func=self.func_comp, stage="output")
             output_files = self._save_outputs(
-                processed_datasets, sorted_prods, staged, ref_name, output, output_params
+                processed_datasets, sorted_prods, staged, ref_name, output, spec
             )
 
             ncouts[output][metazone].extend(output_files)
@@ -489,25 +404,25 @@ class OutputProcessor:
         return self.comparison.validate_output_compatibility(oparams, mparams, metazone, output)
 
     def _sort_products(
-        self, prods: Dict[str, Dict[str, List]], output_params: Dict[str, Any]
+        self, prods: Dict[str, Dict[str, List]], spec: OutputSpec
     ) -> Dict[str, Dict[str, Dict]]:
         """
-        Sort and organize product files by type (prod/ref) and sorting criteria.
+        Group product files by type (prod/ref) and by range suffix.
 
         Parameters
         ----------
         prods
             Dictionary mapping product names to their file lists
-        output_params
-            Output configuration parameters
+        spec
+            Specification of the output type
 
         Returns
         -------
-        Dictionary with sorted products organized by type
+        Dictionary with grouped products organized by type
         """
         logger.info("Sorting products")
         sorted_prods = {}
-        sort_dim = output_params.get("sort")
+        sort_dim = spec.split_by
 
         for prod_name, ncins in prods.items():
             logger.info(f"Sorting {prod_name}")
@@ -528,7 +443,7 @@ class OutputProcessor:
                 # armoor.ranges.tag_period) are only meaningful for the
                 # otypes that opt in -- one point per window makes no sense
                 # on a timeseries or a per-range dispersion diagram.
-                if not output_params.get("period"):
+                if not spec.include_period:
                     type_files = [nc for nc in type_files if not is_period_file(nc)]
 
                 # Sort files by the specified dimension
@@ -541,7 +456,7 @@ class OutputProcessor:
         self,
         sorted_prods: Dict[str, Dict],
         mparams: Dict[str, Any],
-        output_params: Dict[str, Any],
+        spec: OutputSpec,
         output,
     ) -> Dict[str, Dict]:
         """
@@ -553,8 +468,8 @@ class OutputProcessor:
             Sorted product files organized by type
         mparams
             Metazone parameters
-        output_params
-            Output configuration parameters
+        spec
+            Specification of the output type
 
         Returns
         -------
@@ -563,7 +478,6 @@ class OutputProcessor:
         logger.info("Computing statistics & concatenations")
 
         dss = {}
-        concat_dim = output_params.get("concat")
 
         for prod_name in sorted_prods.keys():
             logger.info(f"Processing {prod_name}")
@@ -574,13 +488,11 @@ class OutputProcessor:
             for sort_key in sort_keys:
                 # Generate statistics for this sorting group
                 stats_data = self._compute_statistics_for_sort_group(
-                    sorted_prods[prod_name], sort_key, mparams, output_params, output
+                    sorted_prods[prod_name], sort_key, mparams, spec, output
                 )
                 # Concatenate datasets for each data type
                 for data_type in DATA_TYPES:
-                    concatenated_data = self._concatenate_datasets(
-                        stats_data[data_type], concat_dim, output
-                    )
+                    concatenated_data = self._concatenate_datasets(stats_data[data_type], spec)
                     dss[prod_name][data_type][sort_key] = concatenated_data
 
         return dss
@@ -590,7 +502,7 @@ class OutputProcessor:
         prod_files: Dict[str, Dict],
         sort_key: str,
         mparams: Dict[str, Any],
-        output_params: Dict[str, Any],
+        spec: OutputSpec,
         output,
     ) -> Dict[str, List]:
         """
@@ -604,8 +516,8 @@ class OutputProcessor:
             Sorting key identifier
         mparams
             Metazone parameters
-        output_params
-            Output parameters
+        spec
+            Specification of the output type
         output
             Output type name (``otype``), forwarded to
             `Comparison.compute_comparison` for comparison types that
@@ -643,7 +555,7 @@ class OutputProcessor:
                 # signature) alongside the real vertical-profile file --
                 # uvprofiles/udiagts only plot the latter, and mixing the
                 # two would misalign the "data"/"closest" bin lists below.
-                if output in PROFILE_OTYPES and "z" not in ds_ref.dims:
+                if spec.per_profile and "z" not in ds_ref.dims:
                     continue
 
                 # uvprofiles/udiagts need one entry per real profile, but
@@ -651,9 +563,9 @@ class OutputProcessor:
                 # otype) so it cannot itself guarantee that: a trange bin
                 # can bundle several distinct observation times into the
                 # same coloc file. Split those apart here, scoped to just
-                # these two otypes, instead of hardening the shared coloc
+                # these otypes, instead of hardening the shared coloc
                 # stage for everyone.
-                if output in PROFILE_OTYPES and ds_ref.sizes.get("time", 1) > 1:
+                if spec.per_profile and ds_ref.sizes.get("time", 1) > 1:
                     pairs = [
                         (ds_prod.isel(time=[it]), ds_ref.isel(time=[it]))
                         for it in range(ds_ref.sizes["time"])
@@ -666,7 +578,7 @@ class OutputProcessor:
                         ds_prod_i,
                         ds_ref_i,
                         mparams,
-                        output_params,
+                        spec,
                         output,
                         computed_data,
                     )
@@ -677,7 +589,7 @@ class OutputProcessor:
 
         return computed_data
 
-    def _process_coloc_pair(self, ds_prod, ds_ref, mparams, output_params, output, computed_data):
+    def _process_coloc_pair(self, ds_prod, ds_ref, mparams, spec, output, computed_data):
         """Compute stats (and, for uvprofiles/udiagts, the closest-member
         profile) for a single ref/prod pair, appending results in place to
         `computed_data`.
@@ -694,7 +606,7 @@ class OutputProcessor:
         # udiagts read a single representative profile instead of the
         # ensemble mean/std.
         closest_ds = None
-        if output in PROFILE_OTYPES and "member" in ds_prod.dims and "depth" in ds_prod.variables:
+        if spec.per_profile and "member" in ds_prod.dims and "depth" in ds_prod.variables:
             # Colocation runs once per metazone and is shared by every
             # otype, so a sort_key bucket here can also hold the mld-only
             # file (no "z"/"depth", split apart upstream by dims signature)
@@ -706,11 +618,16 @@ class OutputProcessor:
             closest_ds = ds_closest.filters.sel_closest(ds_ref)
 
         # Prepare statistics configuration
-        stats = output_params.get("stat").copy() if output_params.get("stat") else None
+        stats = list(spec.stats_over) or None
         # Compute statistics and comparisons
-        keep_member_data = output not in MEMBER_AVERAGED_DATA_OTYPES
+        keep_member_data = not spec.member_mean_only
         dt_prod, dt_ref, dt_comps = StatsComp(
-            mparams, ds_prod, ds_ref, stats, keep_member_data=keep_member_data
+            mparams,
+            ds_prod,
+            ds_ref,
+            stats,
+            keep_member_data=keep_member_data,
+            weighted=self.comparison.stats_weighted,
         ).compute()
         dt_comps = self.comparison.compute_comparison(dt_comps, ds_ref, ds_prod, output)
         if closest_ds is not None:
@@ -722,7 +639,7 @@ class OutputProcessor:
         computed_data["comp"].append(dt_comps)
 
     def _concatenate_datasets(
-        self, data_trees: List[Any], concat_dim: List[str], output: str = None
+        self, data_trees: List[Any], spec: OutputSpec
     ) -> Dict[str, xr.Dataset]:
         """
         Concatenate datasets from data trees along specified dimensions.
@@ -731,12 +648,10 @@ class OutputProcessor:
         ----------
         data_trees
             List of data trees to concatenate
-        concat_dim
-            Dimensions to concatenate along
-        output
-            Output type name (otype). Only "uvprofiles"/"udiagts" are
-            allowed to keep several unfused datasets per sort_key (see
-            below) -- for every other otype a cardinality mismatch here
+        spec
+            Specification of the output type: only the otypes with
+            `keep_unmerged` may keep several unfused datasets per sort_key
+            (see below) -- for every other otype a cardinality mismatch here
             is still a hard error.
 
         Returns
@@ -753,83 +668,17 @@ class OutputProcessor:
         # Process each dataset in the data trees
         for ds_name in data_trees[0].keys():
             datasets = [dt[ds_name].to_dataset() for dt in data_trees]
-
-            if concat_dim == ["time"]:
-                concatenated_dataset = self._concatenate_time_datasets(datasets)
-            elif len(datasets) == 1:
-                concatenated_dataset = datasets[0]
-            elif output in (*PROFILE_OTYPES, "sections"):
-                # No fusion requested: keep one dataset per dims-signature
-                # group sharing this sort_key (e.g. sections always splits
-                # a "mld"-only group -- no "z" dim -- from the depth-
-                # resolved ptemp/sal/... group) instead of merging them
-                # into a single object along a fake "time" axis.
-                # `_save_combined_output`/`_save_separate_outputs` fan this
-                # list out into numbered children of `ds_name`.
-                concatenated_dataset = datasets
-            else:
-                logger.info("Concatenation request: %s datasets: %s", len(datasets), datasets)
-                raise ArmoorError("Multi-dataset concatenation not implemented")
-
-            concatenated_data[ds_name] = concatenated_dataset
-
-        return concatenated_data
-
-    def _concatenate_time_datasets(self, datasets: List[xr.Dataset]) -> xr.Dataset:
-        """
-        Concatenate datasets along the time dimension.
-
-        Parameters
-        ----------
-        datasets
-            List of datasets to concatenate
-
-        Returns
-        -------
-        Concatenated dataset
-        """
-        # Whole-window averages (see armoor.ranges.tag_period) have no "time"
-        # axis to concatenate on: combine them on their own PERIOD_DIM, then
-        # merge them in next to the "time"-dependent variables.
-        period_datasets = [
-            ds for ds in datasets if PERIOD_DIM in ds.sizes and "time" not in ds.sizes
-        ]
-        datasets = [ds for ds in datasets if not any(ds is pds for pds in period_datasets)]
-        if period_datasets:
-            period_concat = concat_then_merge(period_datasets, dim=PERIOD_DIM)
-            if not datasets:
-                return period_concat
-            return xr.merge(
-                [self._concatenate_time_datasets(datasets), period_concat],
-                combine_attrs="override",
+            # With keep_unmerged and no concatenation, one dataset is kept per
+            # dims-signature group sharing this sort_key (e.g. sections always
+            # splits a "mld"-only group -- no "z" dim -- from the depth-
+            # resolved ptemp/sal/... group) instead of merging them into a
+            # single object along a fake "time" axis. `_save_output` fans
+            # this list out into numbered children of `ds_name`.
+            concatenated_data[ds_name] = combine(
+                datasets, spec.concat_along, keep_unmerged=spec.keep_unmerged
             )
 
-        # Handle multi-time datasets by splitting into individual time slices
-        if any(ds.sizes["time"] > 1 for ds in datasets):
-            time_slices = []
-            for ds in datasets:
-                time_slices.extend(
-                    [ds.isel(time=[time_idx]) for time_idx in range(ds.sizes["time"])]
-                )
-            datasets = time_slices
-
-        # Concatenate along time dimension
-        concatenated = concat_then_merge(datasets)
-
-        # Preserve vrange attributes if present in any dataset -- de-duplicate
-        # first: concatenating many single-time slices of the same vrange
-        # bin (e.g. uvprofiles/udiagts's "concat": ["time"]) would otherwise
-        # repeat the same value once per slice. Compare by equality (not a
-        # set/dict) since vrange_value may itself be an unhashable list.
-        vrange_attrs = [ds.range.vrange_value for ds in datasets if ds.range.vrange_value]
-        if vrange_attrs:
-            deduped = []
-            for v in vrange_attrs:
-                if v not in deduped:
-                    deduped.append(v)
-            concatenated.attrs["vrange"] = deduped
-
-        return concatenated
+        return concatenated_data
 
     def _save_outputs(
         self,
@@ -838,7 +687,7 @@ class OutputProcessor:
         staged: StagedDataset,
         ref_name: str,
         output: str,
-        output_params: Dict[str, Any],
+        spec: OutputSpec,
     ) -> List[str]:
         """
         Save processed datasets to output files.
@@ -855,8 +704,8 @@ class OutputProcessor:
             Reference dataset name
         output
             Output type name
-        output_params
-            Output configuration parameters
+        spec
+            Specification of the output type
 
         Returns
         -------
@@ -875,23 +724,12 @@ class OutputProcessor:
                 sort_dir = dirout / sort_key
                 sort_dir.mkdir(parents=True, exist_ok=True)
 
-                if output_params.get("output"):
-                    # Save all products in a single file
-                    futures.append(
-                        self._save_combined_output(
-                            processed_datasets, sort_key, sort_dir, sorted_prods, pool
-                        )
-                    )
-                else:
-                    # Save each product separately
-                    futures.extend(
-                        self._save_separate_outputs(
-                            processed_datasets, sort_key, sort_dir, sorted_prods, pool
-                        )
-                    )
+                futures.append(
+                    self._save_output(processed_datasets, sort_key, sort_dir, sorted_prods, pool)
+                )
             return [str(future.result()) for future in futures]
 
-    def _save_combined_output(
+    def _save_output(
         self,
         processed_datasets: Dict[str, Dict],
         sort_key: str,
@@ -900,7 +738,9 @@ class OutputProcessor:
         pool: ThreadPoolExecutor,
     ):
         """
-        Save all products in a combined output file.
+        Save all the products of a sort group in a single output file.
+
+        One node per product, holding its "prod", "ref" and "comp" nodes.
 
         Parameters
         ----------
@@ -929,9 +769,9 @@ class OutputProcessor:
             for data_type in DATA_TYPES:
                 datasets = processed_datasets[prod_name][data_type][sort_key]
                 # A ds_name maps to a list, rather than a single dataset,
-                # when `_concatenate_datasets` left several vrange-bin
-                # datasets unfused (no "concat" configured for this
-                # otype) -- fan those out into numbered children instead.
+                # when `_concatenate_datasets` left several datasets
+                # unfused (OutputSpec.keep_unmerged, without concat_along)
+                # -- fan those out into numbered children instead.
                 tree_dict = {}
                 for ds_name, ds_or_list in datasets.items():
                     if isinstance(ds_or_list, list):
@@ -945,55 +785,6 @@ class OutputProcessor:
         # Save combined file
         output_file = sort_dir / "all.zarr"
         return pool.submit(_write_output, dt, output_file)
-
-    def _save_separate_outputs(
-        self,
-        processed_datasets: Dict[str, Dict],
-        sort_key: str,
-        sort_dir: Path,
-        sorted_prods: Dict[str, Dict],
-        pool: ThreadPoolExecutor,
-    ) -> List:
-        """
-        Save each product in a separate output file.
-
-        Parameters
-        ----------
-        processed_datasets
-            Processed datasets
-        sort_key
-            Sorting key
-        sort_dir
-            Output directory for this sort group
-        sorted_prods
-            Sorted product information
-        pool
-            Executor that writes the files
-
-        Returns
-        -------
-        List of the futures of the paths to the saved files
-        """
-        futures = []
-
-        for prod_name in sorted_prods.keys():
-            dt = xr.DataTree()
-
-            # Create product node in data tree
-            dt.update(xr.DataTree.from_dict({prod_name: xr.DataTree()}))
-
-            # Add data for each type (prod, ref, comp)
-            for data_type in DATA_TYPES:
-                datasets = processed_datasets[prod_name][data_type][sort_key]
-                if datasets:
-                    data_tree = xr.DataTree.from_dict(datasets)
-                    dt[prod_name].update(xr.DataTree.from_dict({data_type: data_tree}))
-
-            # Save product file
-            output_file = sort_dir / f"{prod_name}.zarr"
-            futures.append(pool.submit(_write_output, dt, output_file))
-
-        return futures
 
 
 class OutputPipelineManager:
@@ -1055,18 +846,7 @@ class OutputPipelineManager:
         if type(self.comparison).compute_comparison is not Comparison.compute_comparison:
             return None  # the data may depend on the otype
         metazone, output, _, _ = self.processor._parse_configuration(output_config)
-        params = {
-            key: value
-            for key, value in self.comparison.outputs_params[output].items()
-            if key not in ("mparams_pro", "mparams_con")
-        }
-        return (
-            metazone,
-            repr(sorted(params.items())),
-            output in PROFILE_OTYPES,
-            output in MEMBER_AVERAGED_DATA_OTYPES,
-            output == "sections",
-        )
+        return metazone, self.comparison.outputs_params[output].data_key()
 
     def _group_configurations(self, output_configs):
         """Group the configurations of the outputs holding the same data."""
@@ -1174,7 +954,6 @@ class OutputPipelineManager:
         output_configs = outputs.copy()
         output_configs.pop("fmt", None)
         output_configs = self.comparison.check_output(output_configs)
-        preproc = self.comparison.outputs_params.get("preproc")
         # Prepare metazone configurations
         prepared_metazones = {}
         for metazone_name, metazone_config in metazones_in.items():
@@ -1187,8 +966,7 @@ class OutputPipelineManager:
                     # crashing deep inside preproc() on a None ncins.
                     logger.warning(f"No colocated input for metazone '{metazone_name}', skipping")
                     continue
-                if preproc:
-                    self.comparison.preproc(ncins, **kwargs)
+                self.comparison.preproc(ncins, **kwargs)
                 prepared_metazones[metazone_name] = {
                     "ncins": ncins,
                     "vars": self.comparison.comp_vars,

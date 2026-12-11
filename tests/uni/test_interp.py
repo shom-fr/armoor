@@ -873,6 +873,7 @@ def test_vinterp_dataset_same_as_per_variable(chunked):
     levels = xr.DataArray([0.0, 5.0, 30.0, 100.0, 300.0], dims="z", name="depth")
 
     out = vinterp(ds, "depth", levels)
+    assert out.attrs.pop("vinterp") == "depth"
 
     # Former implementation, one variable at a time
     expected = xr.merge(

@@ -62,15 +62,15 @@ class TestGetDataType:
             assert data_type.outputs_params[otype] == hycom_params[otype]
 
     def test_mapseries_outputs_params(self):
-        """mapseries has no "stat" key (no mean/std aggregation) and is
+        """mapseries has no stats_over (no mean/std aggregation) and is
         shared identically by ocean_model and climatology data types --
         the climatology-specific exclusion lives in output.py's
         _validate_output_compatibility, not in this static table."""
         for fmt in ("hycom", "woa18", "bobyclim"):
-            oparams = get_data_type(fmt).outputs_params["mapseries"]
-            assert "stat" not in oparams
-            assert oparams["sort"] == ["time", "z"]
-            assert "concat" not in oparams
+            spec = get_data_type(fmt).outputs_params["mapseries"]
+            assert spec.stats_over == ()
+            assert spec.split_by == ("time", "z")
+            assert spec.concat_along == ()
 
     def test_get_data_type_by_name_resolves_climatology_flag(self):
         assert get_data_type_by_name("woa18").is_climatology is True

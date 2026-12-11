@@ -101,7 +101,7 @@ class StatsAccessor:
     # Full comparison workflow
     # ------------------------------------------------------------------
 
-    def compare(self, ds_ref: xr.Dataset, dims=None, mparams=None):
+    def compare(self, ds_ref: xr.Dataset, dims=None, mparams=None, weighted=False):
         """Full statistical comparison via :class:`armoor.comp.stats.StatsComp`.
 
         Parameters
@@ -113,6 +113,9 @@ class StatsAccessor:
         mparams : dict, optional
             Metadata parameters forwarded to ``StatsComp`` (controls which dims
             are actually reduced).  Defaults to ``{}``.
+        weighted : bool, optional
+            Weight the samples by the size of their grid cell (see
+            `armoor.stats.cell_weights`).
 
         Returns
         -------
@@ -126,4 +129,5 @@ class StatsAccessor:
             dsprod=self._obj,
             dsref=ds_ref,
             dims=dims,
+            weighted=weighted,
         ).compute()

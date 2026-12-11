@@ -1,10 +1,13 @@
 """Unit tests for armoor.io."""
 
 import numpy as np
+import pytest
 import xarray as xr
 import zarr
 
 from armoor.io import (
+    write_dataset_to_netcdf,
+    write_dataset_to_zarr,
     write_datatree_to_zarr,
     extract_suffix_from_filename,
     is_period_file,
@@ -178,3 +181,29 @@ class TestWriteDatatreeToZarr:
         write_datatree_to_zarr(self._tree(4), path)
         write_datatree_to_zarr(self._tree(2), path)
         assert set(xr.open_datatree(path, engine="zarr")["prod/data"].children) == {"0", "1"}
+
+
+class TestFillValue:
+    @pytest.mark.parametrize("ext", ["nc", "zarr"])
+    def test_int8_flag(self, tmp_path, ext):
+        """The int8 flags, too small for the -99999 fill value, are written as is"""
+        ds = xr.Dataset(
+            {
+                "eddy_type": ("obs", np.array([-1, 1], dtype="int8")),
+                "center_lat": ("obs", np.array([45.0, np.nan])),
+            }
+        )
+        path = str(tmp_path / f"eddies.{ext}")
+        if ext == "nc":
+            write_dataset_to_netcdf(ds, path)
+            with xr.open_dataset(path) as res:
+                res.load()
+        else:
+            write_dataset_to_zarr(ds, path)
+            with xr.open_zarr(path) as res:
+                res.load()
+
+        assert res.eddy_type.dtype == "int8"
+        np.testing.assert_array_equal(res.eddy_type, [-1, 1])
+        np.testing.assert_array_equal(res.center_lat, [45.0, np.nan])
+        assert res.center_lat.encoding["_FillValue"] == -99999

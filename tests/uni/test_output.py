@@ -50,6 +50,8 @@ from armoor.comp.output import (
     DATA_TYPES,
     OutputProcessor,
 )
+from armoor.output_spec import OutputSpec
+from armoor.combine import concat_time
 
 
 # ---------------------------------------------------------------------------
@@ -183,13 +185,10 @@ class TestValidateOutputCompatibility:
 
 
 # ---------------------------------------------------------------------------
-# _concatenate_time_datasets
+# armoor.combine.concat_time
 # ---------------------------------------------------------------------------
 
 class TestConcatenateTimeDatasets:
-
-    def setup_method(self):
-        self.processor = OutputProcessor(func_comp="comp_sst")
 
     def _make_ds(self, times, values):
         return xr.Dataset(
@@ -200,14 +199,14 @@ class TestConcatenateTimeDatasets:
     def test_single_time_concat(self):
         ds1 = self._make_ds([0], [1.0])
         ds2 = self._make_ds([1], [2.0])
-        result = self.processor._concatenate_time_datasets([ds1, ds2])
+        result = concat_time([ds1, ds2])
         assert result.sizes["time"] == 2
         np.testing.assert_array_equal(result["temp"].values, [1.0, 2.0])
 
     def test_multi_time_flattening(self):
         ds1 = self._make_ds([0, 1], [1.0, 2.0])
         ds2 = self._make_ds([2, 3], [3.0, 4.0])
-        result = self.processor._concatenate_time_datasets([ds1, ds2])
+        result = concat_time([ds1, ds2])
         assert result.sizes["time"] == 4
         np.testing.assert_array_equal(result["temp"].values, [1.0, 2.0, 3.0, 4.0])
 
@@ -215,35 +214,35 @@ class TestConcatenateTimeDatasets:
         """When any dataset has time > 1, all should be split."""
         ds1 = self._make_ds([0, 1], [1.0, 2.0])
         ds2 = self._make_ds([2], [3.0])
-        result = self.processor._concatenate_time_datasets([ds1, ds2])
+        result = concat_time([ds1, ds2])
         assert result.sizes["time"] == 3
 
     def test_vrange_preserved_from_any_dataset(self):
         ds1 = self._make_ds([0], [1.0])
         ds2 = self._make_ds([1], [2.0])
         ds2.attrs["vrange"] = [0, 10]
-        result = self.processor._concatenate_time_datasets([ds1, ds2])
+        result = concat_time([ds1, ds2])
         assert "vrange" in result.attrs
         assert result.attrs["vrange"] == [[0, 10]]
 
     def test_vrange_not_set_when_absent(self):
         ds1 = self._make_ds([0], [1.0])
         ds2 = self._make_ds([1], [2.0])
-        result = self.processor._concatenate_time_datasets([ds1, ds2])
+        result = concat_time([ds1, ds2])
         assert "vrange" not in result.attrs
 
     def test_period_datasets_merged_not_dropped(self):
         """Whole-window (period) datasets, e.g. comp_alti's mke, survive."""
         ds1 = self._make_ds([0, 1], [1.0, 2.0])
         ds_period = xr.Dataset({"mke": (["period"], [5.0])}, coords={"period": [0]})
-        result = self.processor._concatenate_time_datasets([ds1, ds_period])
+        result = concat_time([ds1, ds_period])
         assert result.sizes["time"] == 2
         assert result.sizes["period"] == 1
         np.testing.assert_array_equal(result["mke"].values, [5.0])
 
     def test_period_datasets_only(self):
         ds_period = xr.Dataset({"mke": (["period"], [5.0])}, coords={"period": [0]})
-        result = self.processor._concatenate_time_datasets([ds_period])
+        result = concat_time([ds_period])
         assert "time" not in result.dims
         np.testing.assert_array_equal(result["mke"].values, [5.0])
 
@@ -258,11 +257,11 @@ class TestConcatenateDatasets:
         self.processor = OutputProcessor(func_comp="comp_sst")
 
     def test_all_none_returns_empty(self):
-        result = self.processor._concatenate_datasets([None, None], ["time"])
+        result = self.processor._concatenate_datasets([None, None], OutputSpec(concat_along=("time",)))
         assert result == {}
 
     def test_empty_list_returns_empty(self):
-        result = self.processor._concatenate_datasets([], ["time"])
+        result = self.processor._concatenate_datasets([], OutputSpec(concat_along=("time",)))
         assert result == {}
 
     def _make_tree(self, vrange_label=None, trange_label=None):
@@ -288,7 +287,7 @@ class TestConcatenateDatasets:
         ]
 
         with pytest.raises(ArmoorError, match="Multi-dataset concatenation not implemented"):
-            self.processor._concatenate_datasets(trees, concat_dim=None, output="maps")
+            self.processor._concatenate_datasets(trees, OutputSpec())
 
     def test_multiple_time_bins_without_fusion_strategy_raises(self):
         """Same gap, but triggered by trange_seq (temporal splitting) alone
@@ -303,25 +302,25 @@ class TestConcatenateDatasets:
         ]
 
         with pytest.raises(ArmoorError, match="Multi-dataset concatenation not implemented"):
-            self.processor._concatenate_datasets(trees, concat_dim=None, output="maps")
+            self.processor._concatenate_datasets(trees, OutputSpec())
 
     def test_uvprofiles_keeps_multiple_datasets_unfused(self):
-        """uvprofiles/udiagts are explicitly allowed to keep several
+        """Outputs with keep_unmerged (uvprofiles/udiagts/sections) may keep several
         per-bin datasets unfused (saved as separate numbered files)
         instead of hitting the "not implemented" error above."""
         trees = [self._make_tree(label) for label in ("10-1000", "10-100")]
 
-        result = self.processor._concatenate_datasets(trees, concat_dim=None, output="uvprofiles")
+        result = self.processor._concatenate_datasets(trees, OutputSpec(keep_unmerged=True))
 
         assert isinstance(result["mean"], list)
         assert len(result["mean"]) == 2
 
     def test_time_concat_dim_fuses_multiple_datasets(self):
-        """When the output declares concat=["time"], multiple datasets are
-        fused via _concatenate_time_datasets instead of raising."""
+        """When the output declares concat_along=("time",), multiple datasets are
+        fused via armoor.combine.concat_time instead of raising."""
         trees = [self._make_tree(label) for label in ("10-1000", "10-100")]
 
-        result = self.processor._concatenate_datasets(trees, concat_dim=["time"], output="timeseries")
+        result = self.processor._concatenate_datasets(trees, OutputSpec(concat_along=("time",)))
 
         assert isinstance(result["mean"], xr.Dataset)
 
@@ -359,8 +358,9 @@ class TestProcessColocPairMemberData:
 
     def _run(self, output):
         computed = {dt: [] for dt in DATA_TYPES}
+        spec = OutputSpec(stats_over=("z",), member_mean_only=output == "timeseries")
         self.processor._process_coloc_pair(
-            self.ds_prod, self.ds_ref, self.mparams, {"stat": ["z"]}, output, computed
+            self.ds_prod, self.ds_ref, self.mparams, spec, output, computed
         )
         return computed["prod"][0]["data"].to_dataset()
 

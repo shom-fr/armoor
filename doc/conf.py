@@ -141,23 +141,23 @@ sphinx_gallery_conf = {
     'copyfile_regex': r'.*\.cfg$',
 }
 
-# One tutorial per Sphinx process (Read the Docs, see .readthedocs.yaml).
-# Running all of them in the single Sphinx process stalls RTD's container
-# (7 GiB, no swap) until the build is killed, while each one runs fine on its
-# own. With ARMOOR_GALLERY_ONLY=<tutorial file stem>, only that tutorial is
-# executed, then Sphinx stops right after the gallery generation: the
-# tutorial's outputs and its .md5 stay in doc/tutorials/, so the final full
-# build skips it (sphinx-gallery only re-runs examples whose md5 changed) and
-# reuses its figures. Tutorials that are not executed write no .md5.
+# Tutorials split over several Sphinx processes (Read the Docs, see
+# .readthedocs.yaml), so that its log shows how far a killed build went. With
+# ARMOOR_GALLERY_ONLY=<comma-separated tutorial file stems>, only those are
+# executed, then Sphinx stops right after the gallery generation: their
+# outputs and .md5 files stay in doc/tutorials/, so the final full build skips
+# them (sphinx-gallery only re-runs examples whose md5 changed) and reuses
+# their figures. Tutorials that are not executed write no .md5.
 ARMOOR_GALLERY_ONLY = os.environ.get('ARMOOR_GALLERY_ONLY')
 if ARMOOR_GALLERY_ONLY:
     import re  # noqa: E402
 
-    sphinx_gallery_conf['filename_pattern'] = rf'/{re.escape(ARMOOR_GALLERY_ONLY)}\.py$'
+    _stems = '|'.join(re.escape(stem.strip()) for stem in ARMOOR_GALLERY_ONLY.split(','))
+    sphinx_gallery_conf['filename_pattern'] = rf'/({_stems})\.py$'
 
 
 def _stop_after_gallery(app):
-    """Exit once sphinx-gallery has run the ARMOOR_GALLERY_ONLY tutorial."""
+    """Exit once sphinx-gallery has run the ARMOOR_GALLERY_ONLY tutorials."""
     failing = app.config.sphinx_gallery_conf.get('failing_examples', {})
     for fname, traceback in failing.items():
         print(f'Tutorial failed: {fname}\n{traceback}', file=sys.stderr)

@@ -15,7 +15,9 @@
 
 cd "$(dirname "$0")/.." || exit 1
 
-MAX_SECONDS=${MAX_SECONDS:-1200}  # RTD kills the whole build at ~1800 s
+# RTD kills the whole build at 15 min (900 s), and this job starts after the
+# conda install and the gallery passes (~10 min): stop Sphinx before that.
+MAX_SECONDS=${MAX_SECONDS:-240}
 MEM_FRACTION=${MEM_FRACTION:-80}  # % of the memory limit that stops Sphinx
 POLL=5
 

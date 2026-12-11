@@ -11,11 +11,15 @@ import pandas as pd
 import xarray as xr
 
 from armoor.__init__ import ArmoorError
+from armoor import stats as _stats
+from armoor.combine import combine
 from armoor.io import get_zarr_encoding, sort_ncs_by_suffix, write_datatree_to_zarr
 from armoor.misc import optimize_for_low_swap, validate_metazone_params
 import armoor.ranges as ranges
 from armoor.data import INTERP_PARAMS_USER
-from armoor.data.datatype import get_data_type_by_name
+from armoor.data.datatype import DataType, get_data_type_by_name
+from armoor.output_spec import OutputSpec
+from armoor.interp import is_vinterp
 from armoor.data.interp import (
     process_time_interpolation,
     process_horizontal_interpolation,
@@ -193,7 +197,7 @@ def set_time_range(ds: xr.Dataset, time: str) -> xr.Dataset:
 
 
 def get_datatrees(
-    dsins: List[xr.Dataset], dim: Optional[List[str]], mparams: dict
+    dsins: List[xr.Dataset], dim: Optional[List[str]], mparams: dict, weighted: bool = False
 ) -> List[xr.DataTree]:
     """Build one `xr.DataTree` per dataset, with "data"/"mean"/"std" groups.
 
@@ -207,6 +211,11 @@ def get_datatrees(
         Metazone config parameters, used both to filter `dim` and to tag
         each "trange_seq"-configured tree with its own time range (see
         `set_time_range`).
+    weighted : bool
+        Weight the samples of mean/std by the size of their grid cell (see
+        `armoor.stats.cell_weights` and `DataType.stats_weighted`). The
+        vertical is not weighted when the dataset was regridded vertically
+        (see `armoor.interp.VINTERP_ATTR`).
 
     Returns
     -------
@@ -223,8 +232,10 @@ def get_datatrees(
         dt.update(xr.DataTree.from_dict({"data": ds}))
         dim = get_dim_stats(ds, dim, mparams)
         if dim:
-            dt.update(xr.DataTree.from_dict({"mean": ds.mean(dim=dim)}))
-            dt.update(xr.DataTree.from_dict({"std": ds.std(dim=dim)}))
+            # Not the layers of the model once regridded vertically (vlevel, vfreq)
+            kw = {"weighted": weighted, "vertical": not is_vinterp(ds)}
+            dt.update(xr.DataTree.from_dict({"mean": _stats.mean(ds, dim, **kw)}))
+            dt.update(xr.DataTree.from_dict({"std": _stats.std(ds, dim, **kw)}))
         xdim = {}
         if "trange_seq" in mparams:
             xdim.update({"time": ds.attrs["trange"]})
@@ -552,7 +563,7 @@ class OutputProcessor:
         same color scale, instead of each computing its own from its own
         series alone.
 
-        mapseries's outputs_params has no mparams_pro/mparams_con, so
+        mapseries's OutputSpec has no requires/conflicts, so
         (climatology aside) every ocean-model-shaped source is eligible
         for any mapseries output regardless of its metazone config --
         pooling therefore doesn't need to re-run the full compatibility
@@ -828,6 +839,7 @@ class OutputProcessor:
                             outputs_params,
                             is_climatology,
                             section_name=section_name,
+                            data_type=data_type,
                         )
                 else:
                     # Generate outputs for this metazone
@@ -840,6 +852,7 @@ class OutputProcessor:
                         ncouts,
                         outputs_params,
                         is_climatology,
+                        data_type=data_type,
                     )
 
         finally:
@@ -1238,6 +1251,7 @@ class OutputProcessor:
         outputs_params: Dict[str, Any],
         is_climatology: bool = False,
         section_name: Optional[str] = None,
+        data_type: Optional[DataType] = None,
     ) -> Dict[str, Dict[str, List[Path]]]:
         """
         Generate output files for a metazone.
@@ -1267,6 +1281,9 @@ class OutputProcessor:
         section_name
             Name of the section `fouts` was interpolated onto, if any --
             forwarded to `_process_output_type` as its own path segment.
+        data_type
+            Data type of the dataset, which adds its own diagnostics to the
+            outputs (see `DataType.compute_diags`). Ocean model by default.
 
         Returns
         -------
@@ -1291,6 +1308,7 @@ class OutputProcessor:
                 oname,
                 outputs_params,
                 section_name=section_name,
+                data_type=data_type,
             )
 
             # Add to results
@@ -1332,8 +1350,8 @@ class OutputProcessor:
         -------
         True if compatible, False otherwise
         """
-        oparams = outputs_params.get(output.get("otype"))
-        if not oparams:
+        spec = outputs_params.get(output.get("otype"))
+        if spec is None:
             logger.warning(f"Skip {output.get('otype')}: forbidden")
             return False
 
@@ -1346,24 +1364,9 @@ class OutputProcessor:
             logger.info(f"Skip mapseries for climatology source ({metazone})")
             return False
 
-        # Check required parameters
-        if oparams.get("mparams_pro"):
-            for dim, param in oparams.get("mparams_pro").items():
-                if not bool(set(param) & set(mparams.keys())):
-                    logger.info(
-                        f"{output} cannot be processed for {metazone} due to missing {param}"
-                    )
-                    return False
-
-        # Check conflicting parameters
-        if oparams.get("mparams_con"):
-            for dim, param in oparams.get("mparams_con").items():
-                if bool(set(param) & set(mparams.keys())):
-                    logger.info(
-                        f"{output} cannot be processed for {metazone} due to conflicting {param}"
-                    )
-                    return False
-
+        if reason := spec.check_mparams(mparams):
+            logger.info(f"{output} cannot be processed for {metazone}: {reason}")
+            return False
         return True
 
     def _process_output_type(
@@ -1376,6 +1379,7 @@ class OutputProcessor:
         oname: str,
         outputs_params: Dict[str, Any],
         section_name: Optional[str] = None,
+        data_type: Optional[DataType] = None,
     ) -> List[Path]:
         """
         Process a specific output type.
@@ -1399,18 +1403,17 @@ class OutputProcessor:
         section_name
             Name of the section `fouts` was interpolated onto, if any --
             forwarded to `_process_sorted_group` as its own path segment.
+        data_type
+            Data type of the dataset (see `_generate_outputs`).
 
         Returns
         -------
         List of generated output files
         """
-        oparams = outputs_params.get(output.get("otype"))
-        logger.info(f"Output parameters: {oparams}")
+        spec = outputs_params[output.get("otype")]
+        logger.info(f"Output specification: {spec}")
 
-        sort_dim = oparams.get("sort")
-        concat_dim = oparams.get("concat")
-
-        fins_dict_sorted = sort_ncs_by_suffix(fouts, sort_dim=sort_dim)
+        fins_dict_sorted = sort_ncs_by_suffix(fouts, sort_dim=spec.split_by)
 
         # One thread per sorted group, capped at --dask-nworkers and at the
         # number of groups (same pattern as grid2loc()/process_datasets()/
@@ -1428,15 +1431,15 @@ class OutputProcessor:
             logger.info(f"Processing sorted group: {name_sort}")
             return self._process_sorted_group(
                 fins_sorted,
-                oparams,
+                spec,
                 mparams,
                 output,
                 metazone,
                 oname,
                 name_sort,
                 prod_name,
-                concat_dim,
                 section_name=section_name,
+                data_type=data_type,
             )
 
         with ThreadPoolExecutor(max_workers=n_workers) as pool:
@@ -1447,16 +1450,16 @@ class OutputProcessor:
     def _process_sorted_group(
         self,
         fins_sorted: List[Path],
-        oparams: Dict[str, Any],
+        spec: OutputSpec,
         mparams: Dict[str, Any],
         output: Dict[str, Any],
         metazone: str,
         oname: str,
         name_sort: str,
         prod_name: str,
-        concat_dim: List[str],
         section_name: Optional[str] = None,
-    ) -> Optional[Path]:
+        data_type: Optional[DataType] = None,
+    ) -> Path:
         """
         Process a sorted group of files to create a single output.
 
@@ -1464,13 +1467,13 @@ class OutputProcessor:
         ----------
         fins_sorted
             Sorted list of input files
-        oparams
-            Output parameters
+        spec
+            Specification of the output type
         mparams
             Metazone parameters
         output
             Output configuration (otype plus any optional output params,
-            e.g. used by `_compute_diags` for otype-specific diagnostics)
+            e.g. used by `DataType.compute_diags` for otype-specific diagnostics)
         metazone
             Metazone name
         oname
@@ -1479,29 +1482,39 @@ class OutputProcessor:
             Sorted group name
         prod_name
             Product name
-        concat_dim
-            Concatenation dimensions
         section_name
             Name of the section these files were interpolated onto, if
             any -- forwarded to `_save_datatree_output` as its own path
             segment.
+        data_type
+            Data type of the dataset (see `_generate_outputs`).
 
         Returns
         -------
-        Path to generated output file, or None if failed
+        Path to generated output file
+
+        Raises
+        ------
+        ArmoorError
+            If the group cannot be processed. The error is not swallowed: a
+            broken output type must fail the run, not just leave a figure
+            missing.
         """
         # Load datasets
         dss = [xr.open_dataset(fin) for fin in fins_sorted]
 
         try:
             # Get data trees with statistics
-            dts0 = get_datatrees(dss, oparams.get("stat"), mparams)
+            weighted = data_type is not None and data_type.stats_weighted
+            dts0 = get_datatrees(dss, list(spec.stats_over) or None, mparams, weighted=weighted)
             del dss
 
             # Process each dataset in the tree
             dsouts = {}
             for ds_name in dts0[0].keys():
-                ds = self._process_tree_dataset(dts0, ds_name, concat_dim, output)
+                ds = self._process_tree_dataset(
+                    dts0, ds_name, list(spec.concat_along), output, data_type=data_type
+                )
                 self._attach_clim_range(ds, metazone, output)
                 self._attach_cbar_range(ds, metazone, output)
                 self._attach_series_range(ds, metazone, prod_name, output)
@@ -1520,11 +1533,18 @@ class OutputProcessor:
             )
 
         except Exception as e:
-            logger.error(f"Failed to process sorted group {name_sort}: {e}")
-            return None
+            raise ArmoorError(
+                f"Failed to process the group {name_sort} of output {oname} "
+                f"({output.get('otype')}) for metazone {metazone} and product {prod_name}: {e}"
+            ) from e
 
     def _process_tree_dataset(
-        self, dts0: List[Any], ds_name: str, concat_dim: List[str], output: Dict[str, Any]
+        self,
+        dts0: List[Any],
+        ds_name: str,
+        concat_dim: List[str],
+        output: Dict[str, Any],
+        data_type: Optional[DataType] = None,
     ) -> xr.Dataset:
         """
         Process a single dataset from the data tree.
@@ -1536,202 +1556,26 @@ class OutputProcessor:
         ds_name
             Name of dataset to extract
         concat_dim
-            Concatenation dimensions
+            Dimensions to combine the datasets along (see
+            `armoor.combine.combine`)
         output
             Output configuration (otype plus any optional output params)
+        data_type
+            Data type of the dataset (see `_generate_outputs`).
 
         Returns
         -------
         Processed dataset
         """
         dss0 = [dt[ds_name].to_dataset() for dt in dts0]
+        ds = combine(dss0, concat_dim)
 
-        if concat_dim == ["time"]:
-            # Handle time concatenation
-            if dss0[0].sizes["time"] > 1:
-                # Split multi-time datasets into individual time slices
-                dss1 = []
-                for ds0 in dss0:
-                    dss1.extend([ds0.isel(time=itime) for itime in range(ds0.sizes["time"])])
-                dss0 = dss1
-
-            ds = xr.concat(dss0, "time")
-            ds = self._recompute_trange_attr(ds)
-
-            # Handle vrange attributes specifically
-            if dss0[0].range.vrange_value:
-                vrange_attrs = [ds0.range.vrange_value for ds0 in dss0]
-                ds.attrs["vrange"] = vrange_attrs
-
-        elif concat_dim == ["obs"]:
-            ds = xr.concat(dss0, "obs").sortby("time")
-
-        elif concat_dim and set(concat_dim) <= {"time", "z"}:
-            ds = self._concat_time_z(dss0, concat_dim)
-
-        elif len(dss0) == 1:
-            ds = dss0[0]
-        else:
-            raise ArmoorError("Multi-dataset concatenation not implemented")
-
-        ds = self._compute_diags(ds, output["otype"])
+        if data_type is None:
+            data_type = get_data_type_by_name(None)
+        ds = data_type.compute_diags(ds, output["otype"])
 
         attrs = {k: v for k, v in output.items() if k != "otype"}
         ds = ds.assign_attrs(attrs)
-
-        return ds
-
-    def _concat_time_z(self, dss0: List[xr.Dataset], concat_dim: List[str]) -> xr.Dataset:
-        """
-        Merge datasets split along "time" and/or "z" back into one.
-
-        Each input in `dss0` is one time-group and/or one vlevel-group
-        produced upstream by `_apply_range_processing` (via `ranges.tfreq`/
-        `trange_seq` and `ranges.vlevels`); this reassembles them along
-        whichever of "time"/"z" is requested so an otype like ``mdiagts``
-        can render a single figure over the full dataset with no residual
-        splitting and no per-dim looping in the plot function itself.
-
-        Parameters
-        ----------
-        dss0
-            Datasets to merge, one per upstream time/z group.
-        concat_dim
-            Subset of ``["time", "z"]`` naming the dims to reassemble.
-
-        Returns
-        -------
-        xarray.Dataset
-            A single dataset spanning every group along `concat_dim`.
-        """
-        dss = dss0
-        if "time" in concat_dim:
-            expanded = []
-            for ds0 in dss:
-                if ds0.sizes.get("time", 1) > 1:
-                    expanded.extend(ds0.isel(time=[itime]) for itime in range(ds0.sizes["time"]))
-                else:
-                    expanded.append(ds0)
-            dss = expanded
-
-        if "z" in concat_dim:
-            if "time" in concat_dim:
-                groups = {}
-                for ds0 in dss:
-                    key = pd.Timestamp(ds0.time.values[0])
-                    groups.setdefault(key, []).append(ds0)
-                dss = [self._merge_z_group(g) for g in groups.values()]
-            else:
-                dss = [self._merge_z_group(dss)]
-
-        if "time" in concat_dim:
-            dss = sorted(dss, key=lambda d: pd.Timestamp(d.time.values[0]))
-            ds = xr.concat(dss, "time")
-            ds = self._recompute_trange_attr(ds)
-            if dss[0].range.vrange_value:
-                ds.attrs["vrange"] = [d0.range.vrange_value for d0 in dss]
-        else:
-            ds = dss[0]
-
-        return ds
-
-    def _merge_z_group(self, group: List[xr.Dataset]) -> xr.Dataset:
-        """Merge one time-slice's z-split fragments back into one dataset.
-
-        Native/explicit vlevel fragments (tagged via ``attrs["vlevel"]``)
-        each cover a distinct, non-overlapping depth -- concatenating them
-        along "z" reconstructs the full profile. vrange bins (tagged via
-        ``attrs["vrange"]``) instead each keep the *same* full native
-        depth range, just NaN-masked outside their own bin -- concatenating
-        those along "z" would duplicate every depth value instead of
-        reconstructing anything, so they're combined with `combine_first`
-        (first non-null value wins) instead.
-
-        Parameters
-        ----------
-        group
-            Datasets covering the same time-slice, one per z-fragment.
-
-        Returns
-        -------
-        xarray.Dataset
-            A single dataset spanning every fragment's depth.
-        """
-        if len(group) == 1:
-            return group[0]
-        if "depth" in group[0].variables:
-            depths = [tuple(np.round(np.asarray(g["depth"]).ravel(), 6)) for g in group]
-            if len(set(depths)) == 1:
-                merged = group[0]
-                for g in group[1:]:
-                    merged = merged.combine_first(g)
-                merged.attrs = group[0].attrs
-                return merged
-
-        def by_vlevel(ds0: xr.Dataset) -> float:
-            """Sort key: a fragment's own "vlevel" attr (0 if unset)."""
-            return float(ds0.attrs.get("vlevel", 0))
-
-        ds = xr.concat(sorted(group, key=by_vlevel), dim="z")
-        # xr.concat keeps attrs from just the first fragment by default,
-        # so "vlevel" would otherwise still name that one native/explicit
-        # level even though every level has now been merged into one
-        # full profile -- drop it so titles/filenames built from attrs
-        # don't claim a single depth that no longer applies.
-        ds.attrs.pop("vlevel", None)
-        return ds
-
-    def _recompute_trange_attr(self, ds: xr.Dataset) -> xr.Dataset:
-        """Recompute a stale "trange" attr after merging along "time".
-
-        `xr.concat` keeps attrs from just the first input by default, so a
-        "trange" tag (set per trange_seq bucket by `ranges.trange_seq`)
-        would otherwise still show only the first bucket's bounds once
-        every bucket has been merged into one otype like `mvprofiles` --
-        recompute it from the actual merged "time" span instead.
-
-        Parameters
-        ----------
-        ds
-            Dataset just concatenated along "time".
-
-        Returns
-        -------
-        xarray.Dataset
-            `ds`, with "trange" (if present) reflecting the full span.
-        """
-        if "trange" in ds.attrs and "time" in ds.dims and ds.sizes["time"] > 1:
-            t1 = pd.Timestamp(ds.time.min().values)
-            t2 = pd.Timestamp(ds.time.max().values)
-            ds.attrs["trange"] = f"[{t1:%Y-%m-%dT%H:%M:%S}_{t2:%Y-%m-%dT%H:%M:%S}["
-        return ds
-
-    def _compute_diags(self, ds: xr.Dataset, output_type: str) -> xr.Dataset:
-        """
-        Compute any armoor.diags statistics appropriate for this output type.
-
-        Each diagnostic is added as new variable(s) in the dataset.
-
-        Parameters
-        ----------
-        ds
-            Dataset to augment.
-        output_type
-            The output's otype (e.g. ``"pdf_eddies"``).
-
-        Returns
-        -------
-        xarray.Dataset
-            `ds`, with any applicable diagnostics added.
-        """
-        from armoor.diags.eddies import compute_vars
-
-        ds = compute_vars(ds)
-
-        if output_type == "pdf_eddies":
-            from armoor.diags.eddies import pdf
-
-            ds = pdf(ds)
 
         return ds
 

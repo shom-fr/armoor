@@ -132,3 +132,12 @@ def test_comp_alti_select_common_vars_drops_total_ke_without_total_current():
     # ke/mke (total current) and the raw u/v are product-only: dropped
     assert set(dsprod2.data_vars) == {"sla", "ke_geos", "eke", "ssh"}
     assert set(dsref2.data_vars) == {"sla", "ke_geos", "eke", "ssh"}
+
+
+def test_stats_weighted_only_for_model_comparisons():
+    from armoor.comp.comparison import get_comparison
+
+    assert get_comparison("comp_models").stats_weighted
+    for name in ("comp_sst", "comp_alti", "comp_argo", "comp_mooring", "comp_drifter",
+                 "comp_clim", "comp_hydrosection"):
+        assert not get_comparison(name).stats_weighted

@@ -24,6 +24,7 @@ from xoa.geo import bearing, haversine
 import armoor.ranges as ranges
 from armoor import ArmoorError
 from armoor.chunks import MAP, POINT
+from armoor.output_spec import OutputSpec, check_outputs_params
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,12 @@ class Comparison:
     comp_vars = []
     otype_remap = {}
     chunk_type = None  # armoor.chunks.ChunkType of the load outputs
+    #: Weight the samples of the statistics by the size of their grid cell
+    #: (layer thickness and horizontal cell size, see
+    #: `armoor.stats.cell_weights`). Only meaningful when the samples are model
+    #: grid cells: an observation is a measurement, whatever the spacing of the
+    #: interpolation levels or of the grid of a gridded observation product.
+    stats_weighted = False
 
     def __init_subclass__(cls, **kwargs):
         """Register `cls` in the module-level registry under its `name`.
@@ -63,6 +70,7 @@ class Comparison:
         None
         """
         super().__init_subclass__(**kwargs)
+        check_outputs_params(cls)
         if cls.name is not None:
             _REGISTRY[cls.name] = cls()
 
@@ -200,29 +208,14 @@ class Comparison:
             present).
         """
         try:
-            output_config = self.outputs_params[output]
+            spec = self.outputs_params[output]
         except KeyError:
             logger.warning(f"Output type '{output}' not found in OUTPUTS_PARAMS for {self.name}")
             return False
 
-        if output_config.get("mparams_pro"):
-            for dim, required_params in output_config.get("mparams_pro").items():
-                if not bool(set(required_params) & set(mparams.keys())):
-                    logger.info(
-                        f"{output} cannot be processed for {metazone} "
-                        f"caused by missing {required_params}"
-                    )
-                    return False
-
-        if output_config.get("mparams_con"):
-            for dim, conflicting_params in output_config.get("mparams_con").items():
-                if bool(set(conflicting_params) & set(mparams.keys())):
-                    logger.info(
-                        f"{output} cannot be processed for {metazone} "
-                        f"caused by conflicting {conflicting_params}"
-                    )
-                    return False
-
+        if reason := spec.check_mparams(mparams):
+            logger.info(f"{output} cannot be processed for {metazone}: {reason}")
+            return False
         return True
 
     def preproc(self, ncs, **kwargs):
@@ -297,11 +290,15 @@ class CompSst(Comparison):
         "vertical": ("vlevel", {"vname": "depth", "levels": [0.0]}),
     }
     outputs_params = {
-        "diagdisp_glob": {"concat": ["time"]},
-        "diagdisp_sel": {"sort": ["time"], "concat": ["time"]},
-        "taylor": {"concat": ["time"], "output": "merge"},
-        "timeseries": {"concat": ["time"], "stat": ["time", "x", "y"], "output": "merge"},
-        "maps": {"sort": ["time"], "stat": ["time"]},
+        "diagdisp_glob": OutputSpec(concat_along=("time",)),
+        "diagdisp_sel": OutputSpec(split_by=("time",), concat_along=("time",)),
+        "taylor": OutputSpec(concat_along=("time",)),
+        "timeseries": OutputSpec(
+            concat_along=("time",),
+            stats_over=("time", "x", "y"),
+            member_mean_only=True,
+        ),
+        "maps": OutputSpec(split_by=("time",), stats_over=("time",)),
     }
     comp_vars = ["ptemp"]
 
@@ -349,14 +346,18 @@ class CompAlti(Comparison):
     colocation_params_default = {
         "vertical": ("vlevel", {"vname": "depth", "levels": [0.0]}),
     }
-    # "period": True lets an otype read the whole-window coloc files
+    # include_period lets an otype read the whole-window coloc files
     # (mke/mke_geos, averaged over the metazone's tbound -- see
     # armoor.ranges.tag_period); the other otypes skip them.
     outputs_params = {
-        "diagdisp_glob": {"concat": ["time"], "period": True},
-        "diagdisp_sel": {"sort": ["time"], "concat": ["time"]},
-        "timeseries": {"concat": ["time"], "stat": ["time", "x", "y"], "output": "merge"},
-        "maps": {"sort": ["time"], "stat": ["time"], "period": True},
+        "diagdisp_glob": OutputSpec(concat_along=("time",), include_period=True),
+        "diagdisp_sel": OutputSpec(split_by=("time",), concat_along=("time",)),
+        "timeseries": OutputSpec(
+            concat_along=("time",),
+            stats_over=("time", "x", "y"),
+            member_mean_only=True,
+        ),
+        "maps": OutputSpec(split_by=("time",), stats_over=("time",), include_period=True),
     }
     comp_vars = ["sla", "ke", "ke_geos", "eke", "mke", "mke_geos"]
 
@@ -461,51 +462,52 @@ class CompArgo(Comparison):
         "time": ("trange_seq", {"tfreq": "*", "tref": "reference", "method": "nearest"}),
     }
     outputs_params = {
-        "maps": {
-            "sort": ["time", "z"],
-            "stat": ["z"],
-            "mparams_pro": {"time": ["trange_seq"], "vertical": ["vlevel", "vrange"]},
-        },
-        "diagdisp_glob": {
-            "concat": ["time"],
-            "mparams_pro": {"vertical": ["vlevel", "vrange"]},
-        },
-        "taylor": {
-            "concat": ["time"],
-            "mparams_pro": {"vertical": ["vlevel", "vrange"]},
-            "output": "merge",
-        },
-        "diagdisp_sel": {
-            "sort": ["time", "z"],
-            "mparams_pro": {"time": ["trange_seq"], "vertical": ["vlevel", "vrange"]},
-        },
-        "timeseries": {
-            "sort": ["z"],
-            "concat": ["time"],
-            "stat": ["time", "z"],
-            "output": "merge",
-            "mparams_pro": {"time": ["trange_seq"], "vertical": ["vlevel", "vrange"]},
-        },
-        "mvprofiles": {
-            "sort": ["time", "z"],
-            "mparams_pro": {"time": ["trange_seq"]},
-            "mparams_con": {"vertical": ["vlevel"]},
-        },
-        "mdiagts": {
-            "sort": ["time", "z"],
-            "mparams_pro": {"time": ["trange_seq"]},
-        },
-        "uvprofiles": {
-            "sort": ["time"],
-            "output": "merge",
-            "mparams_pro": {"time": ["trange_seq"]},
-            "mparams_con": {"vertical": ["vlevel"]},
-        },
-        "udiagts": {
-            "sort": ["time"],
-            "output": "merge",
-            "mparams_pro": {"time": ["trange_seq"]},
-        },
+        "maps": OutputSpec(
+            split_by=("time", "z"),
+            stats_over=("z",),
+            requires={"time": ("trange_seq",), "vertical": ("vlevel", "vrange")},
+        ),
+        "diagdisp_glob": OutputSpec(
+            concat_along=("time",),
+            requires={"vertical": ("vlevel", "vrange")},
+        ),
+        "taylor": OutputSpec(
+            concat_along=("time",),
+            requires={"vertical": ("vlevel", "vrange")},
+        ),
+        "diagdisp_sel": OutputSpec(
+            split_by=("time", "z"),
+            requires={"time": ("trange_seq",), "vertical": ("vlevel", "vrange")},
+        ),
+        "timeseries": OutputSpec(
+            split_by=("z",),
+            concat_along=("time",),
+            stats_over=("time", "z"),
+            requires={"time": ("trange_seq",), "vertical": ("vlevel", "vrange")},
+            member_mean_only=True,
+        ),
+        "mvprofiles": OutputSpec(
+            split_by=("time", "z"),
+            requires={"time": ("trange_seq",)},
+            conflicts={"vertical": ("vlevel",)},
+        ),
+        "mdiagts": OutputSpec(
+            split_by=("time", "z"),
+            requires={"time": ("trange_seq",)},
+        ),
+        "uvprofiles": OutputSpec(
+            split_by=("time",),
+            requires={"time": ("trange_seq",)},
+            conflicts={"vertical": ("vlevel",)},
+            per_profile=True,
+            keep_unmerged=True,
+        ),
+        "udiagts": OutputSpec(
+            split_by=("time",),
+            requires={"time": ("trange_seq",)},
+            per_profile=True,
+            keep_unmerged=True,
+        ),
     }
     comp_vars = ["ptemp", "sal", "pdens", "temp", "sndspeed", "mld"]
 
@@ -562,12 +564,12 @@ class CompMooring(_ForcedDepthVLevelMixin, Comparison):
         "vertical": ("vrange", {"vref": "reference", "vname": "depth"}),
     }
     outputs_params = {
-        "timeseries": {
-            "sort": ["z"],
-            "stat": ["time"],
-            "concat": ["time"],
-            "output": "merge",
-        },
+        "timeseries": OutputSpec(
+            split_by=("z",),
+            concat_along=("time",),
+            stats_over=("time",),
+            member_mean_only=True,
+        ),
     }
     comp_vars = ["ptemp", "sal", "pdens", "temp", "sndspeed", "cdir", "cspeed"]
 
@@ -593,10 +595,9 @@ class CompDrifter(_ForcedDepthVLevelMixin, Comparison):
         "vertical": ("vrange", {"vref": "reference", "vname": "depth"}),
     }
     outputs_params = {
-        "preproc": "oceanparcels",
-        "timeseries_drifter": {"output": "merge"},
-        "maps_current_drifter": {},
-        "maps_trajectory_drifter": {},
+        "timeseries_drifter": OutputSpec(),
+        "maps_current_drifter": OutputSpec(),
+        "maps_trajectory_drifter": OutputSpec(),
     }
     comp_vars = ["ptemp", "sal", "u", "v"]
     otype_remap = {
@@ -794,6 +795,7 @@ class CompModels(Comparison):
 
     name = "comp_models"
     title = ""
+    stats_weighted = True
     metazone_params = [
         "tfreq",
         "tbound",
@@ -813,32 +815,34 @@ class CompModels(Comparison):
         "vertical": ("vrange", "vlevel"),
     }
     outputs_params = {
-        "maps": {
-            "sort": ["time", "z"],
-            "stat": ["time", "z"],
-            "mparams_con": {"time": ["tfreq"]},
-        },
-        "diagdisp_glob": {"concat": ["time"]},
-        "diagdisp_sel": {"sort": ["time", "z"]},
-        "taylor": {"concat": ["time"], "output": "merge"},
-        "timeseries": {
-            "sort": ["z"],
-            "concat": ["time"],
-            "stat": ["time", "z", "y", "x"],
-            "output": "merge",
-        },
-        "mvprofiles": {"sort": ["time", "z"]},
-        "mdiagts": {"sort": ["time", "z"]},
-        "uvprofiles": {
-            "concat": ["time"],
-            "output": "merge",
-            "mparams_pro": {"horizontal": ["cloud"]},
-        },
-        "udiagts": {
-            "concat": ["time"],
-            "output": "merge",
-            "mparams_pro": {"horizontal": ["cloud"]},
-        },
+        "maps": OutputSpec(
+            split_by=("time", "z"),
+            stats_over=("time", "z"),
+            conflicts={"time": ("tfreq",)},
+        ),
+        "diagdisp_glob": OutputSpec(concat_along=("time",)),
+        "diagdisp_sel": OutputSpec(split_by=("time", "z")),
+        "taylor": OutputSpec(concat_along=("time",)),
+        "timeseries": OutputSpec(
+            split_by=("z",),
+            concat_along=("time",),
+            stats_over=("time", "z", "y", "x"),
+            member_mean_only=True,
+        ),
+        "mvprofiles": OutputSpec(split_by=("time", "z")),
+        "mdiagts": OutputSpec(split_by=("time", "z")),
+        "uvprofiles": OutputSpec(
+            concat_along=("time",),
+            requires={"horizontal": ("cloud",)},
+            per_profile=True,
+            keep_unmerged=True,
+        ),
+        "udiagts": OutputSpec(
+            concat_along=("time",),
+            requires={"horizontal": ("cloud",)},
+            per_profile=True,
+            keep_unmerged=True,
+        ),
     }
     comp_vars = ["ptemp", "sal", "pdens", "sndspeed"]
 
@@ -864,13 +868,13 @@ class CompClim(Comparison):
         "time": ("tmonth",),
     }
     outputs_params = {
-        "maps": {"sort": ["time", "z"], "stat": ["time"]},
-        "timeseries": {
-            "sort": ["z"],
-            "concat": ["time"],
-            "stat": ["y", "x"],
-            "output": "merge",
-        },
+        "maps": OutputSpec(split_by=("time", "z"), stats_over=("time",)),
+        "timeseries": OutputSpec(
+            split_by=("z",),
+            concat_along=("time",),
+            stats_over=("y", "x"),
+            member_mean_only=True,
+        ),
     }
     comp_vars = ["ptemp", "sal"]
 
@@ -912,17 +916,14 @@ class CompHydrosection(Comparison):
         "horizontal": ("track",),
         "vertical": ("vrange", {"vref": "reference", "vname": "depth"}),
     }
-    # "output": "merge" routes through `_save_combined_output`, which fans
-    # out an unfused list of datasets into numbered children of `ds_name`
-    # (`_save_separate_outputs` cannot: it assumes one dataset per
-    # ds_name). A list shows up here because `comp_vars` includes "mld"
-    # (no "z" dim) alongside depth-resolved vars (with "z"): the coloc
-    # step's dims-signature split (`armoor.comp.coloc._split_by_dims`)
-    # always produces two groups sharing the same sort_key, same as
-    # CompArgo's uvprofiles/udiagts -- see the matching allowlist entry in
-    # `armoor.comp.output._concatenate_datasets`.
+    # keep_unmerged: `comp_vars` includes "mld" (no "z" dim) alongside
+    # depth-resolved vars (with "z"), so the coloc step's dims-signature
+    # split (`armoor.comp.coloc._split_by_dims`) always produces two groups
+    # sharing the same sort_key, same as CompArgo's uvprofiles/udiagts. They
+    # are saved as numbered children of their node (see
+    # `armoor.comp.output.OutputProcessor._save_output`).
     outputs_params = {
-        "sections": {"output": "merge"},
+        "sections": OutputSpec(keep_unmerged=True),
     }
     comp_vars = ["ptemp", "sal", "pdens", "temp", "sndspeed", "mld"]
 

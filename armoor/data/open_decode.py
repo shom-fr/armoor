@@ -3040,6 +3040,31 @@ def open_decode_cora(path_files):
     return cora
 
 
+#: Attributes of the eddy_type variable of the eddy detections, CF flags
+EDDY_TYPE_ATTRS = {
+    "long_name": "Eddy type",
+    "flag_values": np.array([-1, 1], dtype="int8"),
+    "flag_meanings": "cyclone anticyclone",
+    "comment": "-1 if cyclone, +1 if anticyclone",
+}
+
+
+def _eddy_type_var(values):
+    """The eddy_type variable of eddy detections, as a (dims, data, attrs) tuple
+
+    Parameters
+    ----------
+    values: array_like
+        -1 for a cyclone, +1 for an anticyclone, one per detection
+
+    Returns
+    -------
+    tuple
+        ``(["obs"], int8 array, EDDY_TYPE_ATTRS)``
+    """
+    return ["obs"], np.asarray(values, dtype="int8"), dict(EDDY_TYPE_ATTRS)
+
+
 def open_decode_eddy_pet(path_files):
     """
     Open py-eddy-tracker netcdf file(s) and store it in dataset.
@@ -3073,11 +3098,7 @@ def open_decode_eddy_pet(path_files):
                 ),
                 "center_lat": (["obs"], cyclones.latitude.data),
                 "center_lon": (["obs"], cyclones.longitude.data),
-                "eddy_type": (
-                    ["obs"],
-                    np.zeros(cyclones.obs.shape[0]) - 1,
-                    {"comment": "-1 if cyclone, +1 if anticyclone"},
-                ),
+                "eddy_type": _eddy_type_var(np.full(cyclones.obs.shape[0], -1)),
                 "vmax_area": (
                     ["obs"],
                     np.pi * cyclones.speed_radius.data**2 / 1e6,
@@ -3101,11 +3122,7 @@ def open_decode_eddy_pet(path_files):
                 ),
                 "center_lat": (["obs"], anticyclones.latitude.data),
                 "center_lon": (["obs"], anticyclones.longitude.data),
-                "eddy_type": (
-                    ["obs"],
-                    np.zeros(anticyclones.obs.shape[0]) + 1,
-                    {"comment": "-1 if cyclone, +1 if anticyclone"},
-                ),
+                "eddy_type": _eddy_type_var(np.full(anticyclones.obs.shape[0], 1)),
                 "vmax_area": (
                     ["obs"],
                     np.pi * anticyclones.speed_radius.data**2 / 1e6,
@@ -3222,11 +3239,7 @@ def open_decode_eddy_sacso(path_files):
                 "contour_lon": (["obs", "nb_sample"], lons),
                 "center_lat": (["obs"], np.array(center_lat)),
                 "center_lon": (["obs"], np.array(center_lon)),
-                "eddy_type": (
-                    ["obs"],
-                    np.array(eddy_type),
-                    {"comment": "-1 if cyclone, +1 if anticyclone"},
-                ),
+                "eddy_type": _eddy_type_var(eddy_type),
                 "vmax_area": (
                     ["obs"],
                     np.array(surfaces),
@@ -3289,9 +3302,7 @@ def open_decode_eddy_shoot(path_files):
         .assign_coords(nb_sample=("nb_sample", da.nb_sample.data))
     )
 
-    da["eddy_type"] = xr.DataArray(
-        np.where(da["eddy_type"] == "cyclone", -1, 1), dims="obs"
-    ).assign_attrs({"comment": "-1 if cyclone, +1 if anticyclone"})
+    da["eddy_type"] = _eddy_type_var(np.where(da["eddy_type"] == "cyclone", -1, 1))
 
     da["vmax_area"] = np.pi * da.vmax_radius**2 / 1e6
     da["vmax_area"] = da["vmax_area"].assign_attrs(

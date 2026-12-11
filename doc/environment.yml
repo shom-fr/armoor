@@ -1,0 +1,45 @@
+# Conda environment of the Read the Docs build (see .readthedocs.yaml).
+#
+# The same as ../environment.yml, minus what the doc build does not need, to
+# shorten `conda env create` (RTD stops the whole build after 15 min):
+# matplotlib-base instead of matplotlib (no Qt) and no ipython. parcels still
+# brings dask (with pyarrow and bokeh) and pytest.
+# Keep the other dependencies in sync with ../environment.yml.
+name: armoor-doc
+channels:
+  - conda-forge
+dependencies:
+  - appdirs
+  - flask>=3.0
+  - flask-cors>=4.0
+  - pillow>=10.0
+  - bottleneck
+  - cartopy
+  - cfgrib
+  - cftime
+  - cmocean
+  - colorlog
+  - configobj=5.0.9
+  - dask-core
+  - distributed
+  - geojson
+  - gitpython
+  - gsw
+  - h5netcdf
+  - matplotlib-base
+  - netcdf4
+  - numba
+  - numbagg
+  - parcels
+  - pip
+  - platformdirs
+  - pooch
+  - python=3.11
+  - python-gitlab
+  - scipy
+  - seaborn
+  - setuptools
+  - sqlite=3.47.0
+  - tqdm
+  - xarray=2025.1.1
+  - zarr=2.18.7

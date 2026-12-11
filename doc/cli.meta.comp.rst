@@ -37,6 +37,11 @@ ouputs
           mean/std-based scaling. Format is a dictionnary such as
           ``vminmax = {'ptemp': (15,25), 'sal': (33,36)}``. Variable names
           are those of the Armoor pivot format (see :ref:`Armoor conventions <varconventions>`).
+        - ``variables``: (optional, nested under each output block) only
+          draw the figures of these variables, e.g. ``variables = ptemp, sal``.
+          By default every compared variable is drawn. Theta-S diagrams
+          (``mdiagts``/``udiagts``) combine several variables and are always
+          drawn. The ``zarr``/``netcdf`` outputs keep every variable.
 
         .. grid:: 3
 

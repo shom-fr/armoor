@@ -17,6 +17,7 @@ import xarray as xr
 
 from armoor.__init__ import ArmoorError
 from armoor.data.datatype import DataEddies, DataMeteo, DataOceanModel
+from armoor.output_spec import OutputSpec
 from armoor.data.output import (
     OutputProcessor, get_datatrees, get_dim_stats,
     _merge_zless_into_shallowest, _merge_minmax_dicts,
@@ -77,6 +78,21 @@ class TestGenerateOutputsPerType:
         assert ncouts == {}
 
 
+class TestProcessSortedGroupFailsLoudly:
+    """A group that cannot be processed must fail the run: it used to be
+    logged and dropped, leaving only a missing figure behind."""
+
+    def test_error_is_raised_with_context(self, tmp_path):
+        nc = tmp_path / "in.nc"
+        xr.Dataset({"ptemp": ("time", [1.0])}, coords={"time": [0]}).to_netcdf(nc)
+        processor = OutputProcessor()
+        with patch("armoor.data.output.get_datatrees", side_effect=ValueError("boom")):
+            with pytest.raises(ArmoorError, match="group g1 of output o1 .*mz1.*boom"):
+                processor._process_sorted_group(
+                    [nc], OutputSpec(), {}, {"otype": "maps"}, "mz1", "o1", "g1", "p1"
+                )
+
+
 class TestPrepareInterpolationParamsDoesNotCorruptMetazones:
     """Regression test for the mparams=None crash.
 
@@ -108,17 +124,22 @@ class TestPrepareInterpolationParamsDoesNotCorruptMetazones:
 
 
 class TestComputeDiags:
-    """_compute_diags always runs armoor.diags.eddies.compute_vars (a no-op
-    for non-eddy datasets), and additionally runs the pdf diagnostic when
-    otype == "pdf_eddies"."""
+    """The diagnostics of an output come from its data type: the eddies add
+    the radius of the detections, and their pdfs for "pdf_eddies"; the other
+    data types add nothing."""
 
-    def test_adds_vmax_radius_regardless_of_otype(self):
-        processor = OutputProcessor()
+    def test_eddies_add_vmax_radius_regardless_of_otype(self):
         ds = xr.Dataset({"vmax_area": ("obs", [np.pi])})
-        ds = processor._compute_diags(ds, "netcdf")
+        ds = DataEddies().compute_diags(ds, "netcdf")
 
         assert "vmax_radius" in ds
         np.testing.assert_allclose(ds["vmax_radius"], [1.0])
+
+    def test_ocean_model_adds_nothing(self):
+        ds = xr.Dataset({"vmax_area": ("obs", [np.pi])})
+        out = DataOceanModel().compute_diags(ds, "pdf_eddies")
+
+        assert out is ds
 
 
 class TestProcessTreeDatasetObsConcat:
@@ -157,7 +178,9 @@ class TestProcessTreeDatasetObsConcat:
         )
         dts0 = [self._make_node(ds)]
 
-        out = processor._process_tree_dataset(dts0, "data", ["obs"], {"otype": "netcdf", "extra": "value"})
+        out = processor._process_tree_dataset(
+            dts0, "data", ["obs"], {"otype": "netcdf", "extra": "value"}, data_type=DataEddies()
+        )
 
         assert "vmax_radius" in out
         assert out.attrs == {"extra": "value"}
@@ -462,8 +485,62 @@ class TestGetDatatreesNoStatWhenNothingConfigured:
         assert get_dim_stats(ds, None, mparams={}) is None
 
 
+class TestGetDatatreesWeighted:
+    """Model outputs (DataType.stats_weighted) weight mean/std by the grid
+    cell sizes, gridded observations do not."""
+
+    def _make_ds(self):
+        return xr.Dataset(
+            {"temp": (["time", "y", "x"], np.random.default_rng(0).random((2, 3, 2)))},
+            coords={
+                "time": pd.date_range("2024-01-01", periods=2),
+                "lat": ("y", [0.0, 40.0, 80.0]),
+                "lon": ("x", [0.0, 1.0]),
+            },
+            attrs={"data_name": "glo12"},
+        )
+
+    def test_unweighted_by_default(self):
+        ds = self._make_ds()
+        dts = get_datatrees([ds], ["y", "x"], mparams={})
+        xr.testing.assert_allclose(dts[0]["mean"].to_dataset(), ds.mean(["y", "x"]))
+
+    def test_weighted_by_cell_area(self):
+        ds = self._make_ds()
+        dts = get_datatrees([ds], ["y", "x"], mparams={}, weighted=True)
+        w = np.cos(np.deg2rad(ds.lat)).broadcast_like(ds.temp)
+        expected = (ds.temp * w).sum(["y", "x"]) / w.sum(["y", "x"])
+        np.testing.assert_allclose(dts[0]["mean"]["temp"], expected, rtol=1e-2)
+
+    def _make_ds_z(self):
+        return xr.Dataset(
+            {"temp": (["time", "z"], np.random.default_rng(0).random((2, 3)))},
+            coords={"time": pd.date_range("2024-01-01", periods=2), "depth": ("z", [0.0, 10.0, 50.0])},
+            attrs={"data_name": "glo12", "trange": "[2024-01-01T00:00:00_2024-01-03T00:00:00["},
+        )
+
+    def test_native_levels_weighted(self):
+        ds = self._make_ds_z()
+        dts = get_datatrees([ds], ["time", "z"], mparams={"vrange": {}, "trange_seq": {"tfreq": "1D"}}, weighted=True)
+        w = xr.DataArray([10.0, 25.0, 40.0], dims="z")
+        expected = float((ds.temp * w).sum() / (2 * w.sum()))
+        assert dts[0]["mean"]["temp"].item() == pytest.approx(expected)
+
+    def test_regridded_levels_not_weighted(self):
+        ds = self._make_ds_z().assign_attrs(vinterp="depth")
+        dts = get_datatrees([ds], ["time", "z"], mparams={"vrange": {}, "trange_seq": {"tfreq": "1D"}}, weighted=True)
+        assert dts[0]["mean"]["temp"].item() == pytest.approx(float(ds.temp.mean()))
+
+    def test_model_types_are_weighted(self):
+        from armoor.data.datatype import get_data_type_by_name
+
+        assert get_data_type_by_name("ocean_model").stats_weighted
+        for name in ("sst_satellite", "woa18", "bobyclim", "eddies"):
+            assert not get_data_type_by_name(name).stats_weighted
+
+
 class TestMapseriesOutputsParams:
-    """mapseries has no "stat" key at all (unlike "maps", which has one
+    """mapseries has no stats_over at all (unlike "maps", which has one
     that happens to reduce to an empty list when nothing is configured) --
     get_datatrees must build a DataTree with only a "data" child
     regardless of what's configured on the metazone, matching the "no
@@ -480,22 +557,22 @@ class TestMapseriesOutputsParams:
             attrs={"data_name": "model"},
         )
 
-    def test_no_stat_key_in_outputs_params(self):
-        oparams = DataOceanModel().outputs_params["mapseries"]
-        assert "stat" not in oparams
-        assert oparams["sort"] == ["time", "z"]
-        assert "concat" not in oparams
+    def test_no_stats_in_outputs_params(self):
+        spec = DataOceanModel().outputs_params["mapseries"]
+        assert spec.stats_over == ()
+        assert spec.split_by == ("time", "z")
+        assert spec.concat_along == ()
 
     def test_only_data_child_when_stat_is_absent(self):
-        """dim=None (oparams.get("stat") on a dict with no "stat" key)
+        """dim=None (an OutputSpec with no stats_over)
         short-circuits get_dim_stats before it even looks at mparams --
         unlike "maps"'s stat=["time","z"], which merely *reduces* to []
         for an unconfigured metazone (see
         TestGetDatatreesNoStatWhenNothingConfigured above)."""
         ds = self._make_ds()
-        oparams = DataOceanModel().outputs_params["mapseries"]
+        spec = DataOceanModel().outputs_params["mapseries"]
 
-        dts = get_datatrees([ds], oparams.get("stat"), mparams={})
+        dts = get_datatrees([ds], list(spec.stats_over) or None, mparams={})
 
         assert list(dts[0].keys()) == ["data"]
 

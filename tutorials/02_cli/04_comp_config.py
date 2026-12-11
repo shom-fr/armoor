@@ -57,7 +57,10 @@ def show_png(path):
 # ``data.cfg`` has two sources: ``glo12`` (the model) and ``argoprofiles``
 # (``fmt=cmems_insitu``, ``platform=argo``, ``ref=True``) -- the same for
 # both metazones, only ``[outputs]`` differs (one otype list per
-# vertical-colocation family).
+# vertical-colocation family). ``variables=temp`` restricts the figures to
+# the temperature, the only variable this page shows (all of them are drawn
+# by default); the theta-S diagrams ``mdiagts``/``udiagts`` combine several
+# variables and are always drawn.
 #
 # .. literalinclude:: 04_comp_config_vlevel.cfg
 #    :language: ini
@@ -73,11 +76,14 @@ def show_png(path):
 #
 # :download:`Download comp_argo_vrange.cfg <04_comp_config_vrange.cfg>`
 #
-# ``metazones.cfg`` defines both metazones: ``[[trange_seq]]``
-# (``tfreq=7d``, ``tref=reference``) is shared -- one week per Argo float
-# pass gives enough colocated points per interval for ``diagdisp_sel``'s
-# regression to be meaningful, unlike a daily split where most days only
-# have a single profile.
+# ``metazones.cfg`` defines both metazones, with ``[[trange_seq]]``
+# colocation intervals of several days: each one then holds several Argo
+# profiles, which ``diagdisp_sel``'s regression needs, unlike a daily split
+# where most days only have a single profile. To keep this example short,
+# ``argozone_vlevel`` covers three 5-day intervals, and ``argozone_vrange``
+# a single week with a single 0-500m depth bin, i.e. three profiles to draw.
+# ``bins_min``/``bins_max`` accept lists (e.g. ``bins_min=0,50,150`` and
+# ``bins_max=50,150,500``), with one set of figures per bin.
 #
 # .. literalinclude:: 04_comp_config_metazones.cfg
 #    :language: ini
@@ -108,17 +114,18 @@ print(sorted(os.listdir(workdir)))
 # [--qc ...]`` -- ``radius`` (km) is argo-specific: the disk around each
 # profile's location within which model grid points are matched to it. Run
 # once per metazone/cfg pair below; each writes its own
-# ``ncs_comp_argo*.json`` (``--jsonfile``).
+# list of figures (``--jsonfile``). ``--nworkers`` is the number of
+# processes used for plotting: two are enough for so few figures.
 
 subprocess.run(
     ["armoor-comp-argo", "argozone_vlevel", "comp_argo_vlevel.cfg", "20.0",
-     "--jsonfile", "ncs_vlevel.json"],
+     "--jsonfile", "ncs_vlevel.json", "--nworkers", "2"],
     cwd=workdir,
     check=True,
 )
 subprocess.run(
     ["armoor-comp-argo", "argozone_vrange", "comp_argo_vrange.cfg", "20.0",
-     "--jsonfile", "ncs_vrange.json"],
+     "--jsonfile", "ncs_vrange.json", "--nworkers", "2"],
     cwd=workdir,
     check=True,
 )
@@ -151,11 +158,8 @@ print(dt["glo12"]["comp"]["bias"].to_dataset())
 # --------------------------
 #
 # ``armoor-comp-argo`` also rendered a stats PNG per variable
-# (``timeseries_stats_<var>_10.0.png``), listed in ``ncs_vlevel.json``.
-# Picking ``temp``'s below -- ``png_paths`` also includes
-# ``timeseries_stats_mld.png``, but this toy example doesn't have enough
-# profiles for a meaningful mixed-layer-depth comparison, so that one
-# plots empty panels.
+# (``timeseries_stats_<var>_10.0.png``, here only ``temp``'s since
+# ``variables=temp``), listed in ``ncs_vlevel.json``.
 
 with open(os.path.join(workdir, "ncs_vlevel.json")) as f:
     png_paths_vlevel = json.load(f)
@@ -168,13 +172,13 @@ show_png(temp_png)
 # ~~~~~~
 #
 # ``otype=maps`` renders one PNG per variable *and* per colocation
-# interval (here, one per week -- ``tfreq=7d``):
+# interval (here, three -- ``tfreq=5d``):
 # ``map_<var>_diff_<prod>_<start>_<end>[_<vlevel>].png``. Each shows the
 # model, the Argo observations, and their difference side by side, for
-# that week.
+# that interval.
 
 map_pngs = sorted(p for p in png_paths_vlevel if "map_temp_diff_" in p)
-print(f"{len(map_pngs)} temp map(s) rendered (one per week)")
+print(f"{len(map_pngs)} temp map(s) rendered (one per interval)")
 show_png(map_pngs[0])
 
 # %%
@@ -183,7 +187,7 @@ show_png(map_pngs[0])
 #
 # A single scatter of every colocated point over the whole period, model
 # vs. Argo, with a linear fit and R\\ :sup:`2` -- one PNG per variable,
-# pooling all weeks together.
+# pooling all intervals together.
 
 diagdisp_glob_png = next(p for p in png_paths_vlevel if "diagdisp_glob_temp_" in p)
 show_png(diagdisp_glob_png)
@@ -194,33 +198,29 @@ show_png(diagdisp_glob_png)
 #
 # The same scatter/regression as ``diagdisp_glob``, but one PNG per
 # colocation interval instead of pooling them. The regression needs at
-# least two colocated points to be defined -- the first week here only has
-# one Argo profile, so its fit would be ``y = nanx + nan``; picking the
-# second week instead, which has three.
+# least two colocated points to be defined: choose ``tfreq`` so that each
+# interval holds several profiles.
 
 diagdisp_sel_pngs = sorted(p for p in png_paths_vlevel if "diagdisp_sel_temp_" in p)
-show_png(diagdisp_sel_pngs[1])
+show_png(diagdisp_sel_pngs[-1])
 
 # %%
 # Theta-S diagram (``mdiagts``)
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 #
-# One temperature-salinity diagram per week, model vs. Argo, with density
-# isopycnal contours -- a classic hydrological diagnostic, unaffected by
-# the single-profile-per-week issue above since it doesn't fit a
-# regression.
+# One temperature-salinity diagram per interval, model vs. Argo, with density
+# isopycnal contours -- a classic hydrological diagnostic.
 
 mdiagts_pngs = sorted(p for p in png_paths_vlevel if "mdiagts_" in p)
-show_png(mdiagts_pngs[1])  # skip the first week (still just 1 profile)
+show_png(mdiagts_pngs[-1])
 
 # %%
 # The ``vrange`` figures
 # --------------------------
 #
 # The remaining three otypes come from the ``argozone_vrange`` run
-# (``ncs_vrange.json``) and its three depth bins (0-50m, 50-150m,
-# 150-500m) instead of a single fixed depth -- they show the profile shape
-# itself, not a single-depth score.
+# (``ncs_vrange.json``) and its 0-500m depth bin instead of a single fixed
+# depth -- they show the profile shape itself, not a single-depth score.
 
 with open(os.path.join(workdir, "ncs_vrange.json")) as f:
     png_paths_vrange = json.load(f)
@@ -233,9 +233,7 @@ with open(os.path.join(workdir, "ncs_vrange.json")) as f:
 # point* (purple) within the colocation radius -- showing the local spread
 # of the model around each observation, not just its mean.
 
-mvprofiles_pngs = sorted(
-    p for p in png_paths_vrange if "mvprofiles_glo12_temp_" in p and "0.0-50.0" in p
-)
+mvprofiles_pngs = sorted(p for p in png_paths_vrange if "mvprofiles_glo12_temp_" in p)
 show_png(mvprofiles_pngs[0])
 
 # %%
@@ -246,19 +244,17 @@ show_png(mvprofiles_pngs[0])
 # single closest model grid point (blue), and the model's mean ± std
 # across the matched cloud (shaded band).
 
-uvprofiles_pngs = sorted(
-    p for p in png_paths_vrange if "uvprofiles_temp_" in p and "0.0-50.0" in p
-)
+uvprofiles_pngs = sorted(p for p in png_paths_vrange if "uvprofiles_temp_" in p)
 show_png(uvprofiles_pngs[0])
 
 # %%
 # Single-profile theta-S diagram (``udiagts``)
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 #
-# Like ``mdiagts``, but per individual profile instead of per week --
+# Like ``mdiagts``, but per individual profile instead of per interval --
 # model members (blue) scattered against the single Argo profile (black).
 
-udiagts_pngs = sorted(p for p in png_paths_vrange if "udiagts_" in p and "0.0-50.0" in p)
+udiagts_pngs = sorted(p for p in png_paths_vrange if "udiagts_" in p)
 show_png(udiagts_pngs[0])
 
 # %%

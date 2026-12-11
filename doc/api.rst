@@ -14,12 +14,14 @@ Package API
     armoor.accessors.interp
     armoor.accessors.range
     armoor.accessors.plot
+    armoor.combine
     armoor.dispatch
     armoor.filters
     armoor.interp
     armoor.io
     armoor.misc
     armoor.oceanvars
+    armoor.output_spec
     armoor.plot
     armoor.ranges
     armoor.stats
