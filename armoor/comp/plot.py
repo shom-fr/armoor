@@ -968,9 +968,7 @@ class PlotComp(MethodRegistry):
         prod_vars = set(dss_prod_mean[0].data_vars) if dss_prod_mean else set()
         for dsp in dss_prod_mean[1:]:
             prod_vars &= set(dsp.data_vars)
-        vars_to_plot = [
-            v for v in ds_ref_data.data_vars if v in prod_vars and self._wants(v)
-        ]
+        vars_to_plot = [v for v in ds_ref_data.data_vars if v in prod_vars and self._wants(v)]
 
         for var in vars_to_plot:
             for inpt in range(npts):

@@ -13,7 +13,6 @@ import pandas as pd
 import xarray as xr
 from collections import defaultdict
 
-from armoor import ArmoorError
 from armoor.io import (
     is_period_file,
     sort_ncs_by_suffix,

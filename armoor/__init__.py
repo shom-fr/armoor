@@ -7,7 +7,12 @@ import sys
 #: sized by NUMBA_NUM_THREADS (default os.cpu_count()), and concurrent dask
 #: worker threads running parallel numba kernels (e.g. xoa.regrid.regrid1d,
 #: see armoor.interp.vinterp) can exhaust the job's thread/process limit.
-CLI_THREAD_LIMITS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")
+CLI_THREAD_LIMITS = (
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "NUMBA_NUM_THREADS",
+)
 
 
 def _is_cli():
