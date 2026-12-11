@@ -58,6 +58,24 @@ def find_valid_chunk_size(dim_size: int, current_first_chunk: int) -> int:
     return dim_size
 
 
+def _get_fill_value(dtype):
+    """Fill value to write for a data type
+
+    Parameters
+    ----------
+    dtype: numpy.dtype
+
+    Returns
+    -------
+    int or None
+        -99999, or None (no fill value) for the integer types too small to
+        hold it, like the int8 flags
+    """
+    if np.issubdtype(dtype, np.integer) and np.iinfo(dtype).min > -99999:
+        return None
+    return -99999
+
+
 def auto_fix_zarr_encoding(ds: xr.Dataset, verbose: bool = True) -> xr.Dataset:
     """
     Automatically fix every zarr encoding issue on a dataset.
@@ -193,7 +211,7 @@ def auto_fix_zarr_encoding(ds: xr.Dataset, verbose: bool = True) -> xr.Dataset:
                 safe_encoding[encod] = e
         if var_name == "time":
             safe_encoding["dtype"] = np.float64
-        safe_encoding["_FillValue"] = -99999
+        safe_encoding["_FillValue"] = _get_fill_value(da_fixed.dtype)
         encoding[var_name] = safe_encoding
         da_fixed.encoding = safe_encoding
         for key, val in list(da_fixed.attrs.items()):
