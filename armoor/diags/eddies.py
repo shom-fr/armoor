@@ -1,16 +1,18 @@
+import logging
 import numpy as np
 import xarray as xr
 
 from armoor.data.datatype import DataEddies
-from armoor.stats import pdf as spdf
+from armoor.stats import pdf
 
+logger = logging.getLogger(__name__)
 
-def pdf(ds: xr.Dataset) -> xr.Dataset:
+def diag_pdf(ds: xr.Dataset) -> xr.Dataset:
     """Compute per-variable PDFs for cyclonic and anticyclonic eddies.
 
-    Splits `ds` by `eddy_type` (-1 cyclones, +1 anticyclones), computes the
+    Splits `ds` by `eddy_type` (anticyclones/cyclones), computes the
     PDF of each `DataEddies.data_vars` variable in each half, and merges
-    the results back as `{var}_A`/`{var}_C` (anticyclones/cyclones).
+    the results back as `{var}_A`/`{var}_C`.
 
     Parameters
     ----------
@@ -24,12 +26,18 @@ def pdf(ds: xr.Dataset) -> xr.Dataset:
     """
     ds = ds.compute()
 
-    dsa = ds.where(ds.eddy_type == 1, drop=True)
-    dsc = ds.where(ds.eddy_type == -1, drop=True)
+    dsa = ds.where(ds.eddy_type == 'anticyclone', drop=True)
+    dsc = ds.where(ds.eddy_type == 'cyclone', drop=True)
 
-    vars = [var for var in DataEddies.data_vars if var in ds.data_vars]
-    dsa = spdf(dsa, vars)
-    dsc = spdf(dsc, vars)
+    variables = [var for var in DataEddies.data_vars if var in ds.data_vars]
+    if dsa.sizes['obs']>1:
+        dsa = pdf(dsa, variables)
+    else:
+        logger.info('Single or no anticyclonic observation for dataset : pdf cannot be computed.')
+    if dsc.sizes['obs']>1:
+        dsc = pdf(dsc, variables)
+    else:
+        logger.info('Single or no cyclonic observation for dataset : pdf cannot be computed.')
 
     dsa = dsa.drop_vars(var for var in dsa.data_vars if 'pdf' not in var)
     dsc = dsc.drop_vars(var for var in dsc.data_vars if 'pdf' not in var)
@@ -37,11 +45,11 @@ def pdf(ds: xr.Dataset) -> xr.Dataset:
     ds = ds.assign(
         **{
             **{
-                f'{var}_A': dsa[var].assign_attrs({**dsa[var].attrs, 'eddy_type': 'anticyclones'})
+                f'{var}_A': dsa[var].assign_attrs({**dsa[var].attrs, 'eddy_type': 'anticyclone'})
                 for var in dsa.data_vars
             },
             **{
-                f'{var}_C': dsc[var].assign_attrs({**dsc[var].attrs, 'eddy_type': 'cyclones'})
+                f'{var}_C': dsc[var].assign_attrs({**dsc[var].attrs, 'eddy_type': 'cyclone'})
                 for var in dsc.data_vars
             },
         }
@@ -68,10 +76,10 @@ def area2radius(ds: xr.Dataset) -> xr.Dataset:
         Dataset extended with a new vmax_radius variable.
     """
     vmax_area = ds.vmax_area
-    units = vmax_area.attrs['units']
-    if units == 'km2':
+    area_units = vmax_area.attrs['units']
+    if area_units == 'km2':
         units = 'km'
-    if units == 'm2':
+    elif area_units == 'm2':
         units = 'm'
     else:
         units = f'sqrt({units})'
@@ -97,10 +105,10 @@ def radius2area(ds: xr.Dataset) -> xr.Dataset:
         Dataset extended with a new vmax_area variable.
     """
     vmax_radius = ds.vmax_radius
-    units = vmax_radius.attrs['units']
-    if units == 'km':
+    radius_units = vmax_radius.attrs['units']
+    if radius_units == 'km':
         units = 'km2'
-    if units == 'm':
+    elif radius_units == 'm':
         units = 'm2'
     else:
         units = f'({units})**2'

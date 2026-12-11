@@ -2689,6 +2689,7 @@ def _check_units_from_cfspecs(ds):
     xarray.Dataset
 
     """
+    register_cf()
     cfspecs = xmeta.get_meta_specs("eddies")
     for var in ds.data_vars:
         if var == 'vmax_area':

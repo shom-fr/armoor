@@ -1,14 +1,26 @@
 """Unit tests for armoor.plot."""
 
-from armoor.plot import format_two_times, get_output_vminmax
+import xarray as xr
+
+from armoor.plot import format_two_times, get_output_vminmax, get_x_label_units
 
 
-class TestFormatTwoTimes:
-
-    def test_returns_title_and_suffix(self):
-        title, suffix = format_two_times("[2020-01-01T00:00:00_2020-01-31T00:00:00[", attr="trange")
-        assert title == "[ 2020-01-01T00:00 - 2020-01-31T00:00 ["
-        assert suffix == "_trange_2020-01-01T00-00_2020-01-31T00-00"
+def test_returns_title_and_suffix(self):
+    title, suffix = format_two_times("[2020-01-01T00:00:00_2020-01-31T00:00:00[", attr="trange")
+    assert title == "[ 2020-01-01T00:00 - 2020-01-31T00:00 ["
+    assert suffix == "_trange_2020-01-01T00-00_2020-01-31T00-00"
+    
+def test_get_x_label_units(self):
+    ds = xr.Dataset(
+        data_vars={
+            "var1": ("dim", [1], {'units':'unit1'}),
+            "var2": ("dim", [1], {'unit':'unit2'}),
+            "var3": ("dim", [1], {'toto':'unit3'}),
+            }
+        )
+    assert get_x_label_units(ds, 'var1') == 'var1 [unit1]'
+    assert get_x_label_units(ds, 'var2') == 'var2 [unit2]'
+    assert get_x_label_units(ds, 'var3') == 'var3'
 
 
 class TestGetOutputVminmax:

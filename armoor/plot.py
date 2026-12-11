@@ -548,7 +548,7 @@ def get_intuitive_bins(data, nbins_max: int = 10) -> np.ndarray:
     data = np.asarray(data)
     data_min, data_max = np.nanmin(data), np.nanmax(data)
     if data_min == data_max:  # all values are the same in array, or single non-NaN value
-        return np.asarray(data_min)
+        return np.asarray([data_min,data_min+0.1*data_min])
     elif all([np.isnan(data_min), np.isnan(data_max)]):
         raise ArmoorError("Array is only made of NaN. Can't plot this histogram.")
     else:
@@ -570,3 +570,29 @@ def get_intuitive_bins(data, nbins_max: int = 10) -> np.ndarray:
         max_bin = np.ceil(data_max / step) * step
 
         return np.arange(min_bin, max_bin + step, step)
+    
+    
+def get_x_label_units(ds, var: str) -> str:
+    """
+    If a variable from a dataset has units defined in its attributes, 
+    they are implemented in xlabel.
+
+    Parameters
+    ----------
+    ds : xarray.Dataset
+        Dataset with `var` in it
+    var : str
+        Variable name
+
+    Returns
+    -------
+    xlabel : str
+        Label to use for xaxis (typically in Matplotlib `Axes.set_xlabel`)
+
+    """
+    xlabel = var
+    if any(k in ds[var].attrs for k in ['unit', 'units']):
+        k = next((k for k in ['unit', 'units'] if k in ds[var].attrs.keys()), None)
+        xlabel += f" [{ds[var].attrs[k]}]"
+        del k
+    return xlabel

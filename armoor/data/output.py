@@ -347,13 +347,14 @@ def save_datasets(dsprod: xr.Dataset, dirout: Path, prod_name: str, ofmt: list) 
     """
     ncname = dsprod.range.suffix
     ncout_prod = dirout / f"prod{ncname}.zarr"
-    if dsprod.attrs["data_type"] == "eddies":
+    if dsprod.attrs.get("data_type") == "eddies":
         # 'eddy_type' var is made of strings and not supported by .chunk('auto')
         # This block helps to bypass this exception
-        eddy_type = dsprod.eddy_type
-        dsprod = dsprod.drop_vars("eddy_type")
-        dsprod = dsprod.chunk("auto")
-        dsprod["eddy_type"] = eddy_type
+        if "eddy_type" in dsprod:
+            eddy_type = dsprod.eddy_type
+            dsprod = dsprod.drop_vars("eddy_type")
+            dsprod = dsprod.chunk("auto")
+            dsprod["eddy_type"] = eddy_type
     else:
         dsprod = dsprod.chunk("auto")
     encoding = get_zarr_encoding(dsprod)
@@ -1737,9 +1738,9 @@ class OutputProcessor:
         ds = compute_vars(ds)
 
         if output_type == "pdf_eddies":
-            from armoor.diags.eddies import pdf
+            from armoor.diags.eddies import diag_pdf
 
-            ds = pdf(ds)
+            ds = diag_pdf(ds)
 
         return ds
 
@@ -1798,7 +1799,7 @@ class OutputProcessor:
         # credits to https://github.com/pydata/xarray/issues/3476#issuecomment-630863198
         for group in dt.groups:
             if 'eddy_type' in dt[group].data_vars:
-                del dt[group]['eddy_type'].encoding['filters']
+                dt[group]['eddy_type'].encoding.pop('filters', None)
 
         logger.info(f"Saving output: {ncout}")
         dt.to_zarr(ncout, mode="w", encoding=encoding)
