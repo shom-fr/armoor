@@ -71,6 +71,13 @@ def show_png(path):
 # since the comparison isn't a point-match but a particle-tracking
 # simulation.
 #
+# ``tresample=1D`` averages the drifter positions over each day: the
+# currents of this GLO12 sample are daily means, which hold neither the
+# tides nor the inertial oscillations that make the real drifter loop. The
+# model goes through the same averaging, which only moves its times from
+# 00:00 to 12:00, the middle of the day they stand for. ``tbound`` ends at
+# 23:59 to keep complete days only.
+#
 # .. literalinclude:: 06_comp_drifter_metazones.cfg
 #    :language: ini
 #    :caption: metazones.cfg
@@ -96,14 +103,13 @@ print(sorted(os.listdir(workdir)))
 # Running ``armoor-comp-drifter``
 # ------------------------------------
 #
-# ``FREQ=1h`` releases a virtual particle every hour along the real track
-# and compares the simulated and real positions at that same step;
-# ``PERIOD=1d`` follows each particle for up to one day. The metazone
-# ``tbound`` only covers three days of the drifter sample: the longer it
-# is, the more particles there are, hence the longer the simulation.
+# ``FREQ=1d``, the time step of the daily means, releases a virtual particle
+# every day along the real track and compares the simulated and real
+# positions at that same step; ``PERIOD=3d`` follows each particle for up to
+# three days. With hourly currents, skip ``tresample`` and use ``FREQ=1h``.
 
 subprocess.run(
-    ["armoor-comp-drifter", "driftzone", "comp_drifter.cfg", "1d", "1h",
+    ["armoor-comp-drifter", "driftzone", "comp_drifter.cfg", "3d", "1d",
      "--nworkers", "2"],
     cwd=workdir,
     check=True,
@@ -126,8 +132,9 @@ print(png_paths)
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 #
 # How far the simulated particle has drifted from the real drifter (top),
-# and the direction difference between their instantaneous velocities
-# (bottom), over the integration period.
+# and the difference between their directions (bottom), over the integration
+# period. Both are averages over the particles; there are only a few of them
+# here, too few to assess the model: use several weeks and drifters for that.
 
 timeseries_png = next(p for p in png_paths if "timeseries_drifter" in p)
 show_png(timeseries_png)
@@ -139,7 +146,9 @@ show_png(timeseries_png)
 # The real drifter track (black) against a fan of virtual particle
 # trajectories (purple), one launched at each ``FREQ`` step along the real
 # track -- the spread between them shows how quickly the model's currents
-# diverge from reality.
+# diverge from reality. Here the drifter goes north whereas the model first
+# takes the particles west. This drifter lost its drogue: the wind pushes it
+# too, which the model's currents do not account for.
 
 trajectories_png = next(p for p in png_paths if "trajector" in p)
 show_png(trajectories_png)
@@ -149,7 +158,8 @@ show_png(trajectories_png)
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 #
 # The real drifter's own velocity (black arrows) against the model's
-# current at the same positions (purple arrows), along the track.
+# current at the same positions (purple arrows), along the track: one arrow
+# a day.
 
 current_png = next(p for p in png_paths if "current" in p)
 show_png(current_png)

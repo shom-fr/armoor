@@ -134,7 +134,10 @@ class Parcels(object):
         for i, particle in enumerate(pset):
             particle.start_time = self.ptc_coords_start["time"][i]
             particle.end_time = self.ptc_coords_start["time"][i] + self.runtime
-        dt = pd.to_timedelta("3600s")
+        # At most one hour, and a divisor of the output time step: otherwise
+        # parcels writes duplicated or missing positions.
+        outputdt = pd.to_timedelta(self.outputdt)
+        dt = outputdt / np.ceil(outputdt / pd.to_timedelta("3600s"))
         dt = dt.to_pytimedelta()
         runtime = pd.to_timedelta(
             self.ptc_coords_start["time"][-1] - self.ptc_coords_start["time"][0], "s"

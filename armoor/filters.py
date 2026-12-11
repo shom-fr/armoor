@@ -294,6 +294,14 @@ class ArmoorFilters:
     def tresample(ds, freq):
         """Average the dataset over each period of freq.
 
+        Each time is the center of its period. Below one day, the periods are
+        centered on the multiples of freq (02:00, 03:00 and 04:00 give 03:00
+        for hourly data at '3h'). From one day on, they are the calendar ones
+        (days, months...), so that a daily mean is at 12:00.
+
+        Nothing is done when the time step of the data (their median one) is
+        longer than freq.
+
         The coordinates that depend on time (depth, lon, lat...) are
         averaged too.
 
@@ -306,9 +314,29 @@ class ArmoorFilters:
         -------
         xr.Dataset
         """
+        offset = pd.tseries.frequencies.to_offset(freq)
+        times = ds.indexes["time"]
+        if times.size > 1:
+            step = times.to_series().sort_values().diff().median()
+            start = times[0] + offset
+            if step > (start + offset) - start:
+                logger.info(f"No time resampling at {freq}: the time step is {step}")
+                return ds
+
         logger.info(f"Apply a time resampling at frequency: {freq}")
         coords = _time_coords(ds)
-        ds = ds.reset_coords(coords).resample(time=freq).mean()
+        ds = ds.reset_coords(coords)
+        encoding, attrs = ds.time.encoding, ds.time.attrs
+        if isinstance(offset, pd.offsets.Tick) and pd.Timedelta(offset) < pd.Timedelta(days=1):
+            half = pd.Timedelta(offset) / 2
+            ds = ds.resample(time=freq, offset=-half).mean()
+            times = ds.indexes["time"] + half
+        else:
+            ds = ds.resample(time=freq, label="left").mean()
+            times = ds.indexes["time"]
+            times = times + (times + offset - times) / 2
+        ds = ds.assign_coords(time=("time", times, attrs))
+        ds.time.encoding.update(encoding)
         return ds.set_coords(coords)
 
     @staticmethod
