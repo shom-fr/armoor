@@ -38,11 +38,33 @@ def get_output_vminmax(cfg_outputs, output):
     dict or None
         Mapping of variable name to a ``(vmin, vmax)`` pair, or ``None``.
     """
+    return get_output_option(cfg_outputs, output, "vminmax")
+
+
+def get_output_option(cfg_outputs, output, key):
+    """Extract one option of the config section of an otype, if any.
+
+    See `get_output_vminmax` for how the section is found.
+
+    Parameters
+    ----------
+    cfg_outputs : dict or None
+        Mapping of config section name to its output configuration.
+    output : str
+        Otype to look up (e.g. ``"maps"``).
+    key : str
+        Option name (e.g. ``"vminmax"``, ``"variables"``).
+
+    Returns
+    -------
+    object or None
+        The option value, or ``None`` when absent.
+    """
     if not cfg_outputs:
         return None
     for section in cfg_outputs.values():
         if hasattr(section, "get") and section.get("otype") == output:
-            return section.get("vminmax")
+            return section.get(key)
     return None
 
 

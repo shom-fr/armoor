@@ -96,12 +96,15 @@ print(sorted(os.listdir(workdir)))
 # Running ``armoor-comp-drifter``
 # ------------------------------------
 #
-# ``PERIOD=5d`` integrates a virtual particle for up to 5 days (the length
-# of the drifter sample); ``FREQ=1h`` compares the simulated and real
-# positions every hour.
+# ``FREQ=1h`` releases a virtual particle every hour along the real track
+# and compares the simulated and real positions at that same step;
+# ``PERIOD=1d`` follows each particle for up to one day. The metazone
+# ``tbound`` only covers three days of the drifter sample: the longer it
+# is, the more particles there are, hence the longer the simulation.
 
 subprocess.run(
-    ["armoor-comp-drifter", "driftzone", "comp_drifter.cfg", "5d", "1h"],
+    ["armoor-comp-drifter", "driftzone", "comp_drifter.cfg", "1d", "1h",
+     "--nworkers", "2"],
     cwd=workdir,
     check=True,
 )

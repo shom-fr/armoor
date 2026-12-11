@@ -22,6 +22,7 @@ from armoor.plot import (
     diagdisp,
     format_time_label,
     format_vertical_label,
+    get_output_option,
     get_output_vminmax,
     save_figure,
 )
@@ -160,7 +161,7 @@ class PlotComp(MethodRegistry):
 
     _dispatch_label = "Comparison plot"
 
-    def __init__(self, nc, func_comp, metazone, vminmax=None):
+    def __init__(self, nc, func_comp, metazone, vminmax=None, variables=None):
         """Initialize the plotter and open the output datatree.
 
         Parameters
@@ -175,6 +176,10 @@ class PlotComp(MethodRegistry):
         vminmax : dict, optional
             Mapping of variable name to a ``(vmin, vmax)`` pair, overriding
             the automatic color scaling for that variable (see `maps`).
+        variables : list of str, optional
+            Only draw the per-variable figures of these variables; ``None``
+            (default) draws them all. Figures that combine several
+            variables (theta-S diagrams) are always drawn.
         """
         self.methods = {}
         self.func_comp = func_comp
@@ -185,7 +190,12 @@ class PlotComp(MethodRegistry):
         self.dt = xr.open_datatree(nc)
         self.saved_files = []
         self.vminmax = vminmax
+        self.variables = set(variables) if variables else None
         self.__post_init__()
+
+    def _wants(self, var):
+        """Whether the per-variable figures of `var` are to be drawn."""
+        return self.variables is None or _GROUP_SUFFIX_RE.sub("", var) in self.variables
 
     def clean(self):
         """Close the underlying DataTree (release its zarr/netcdf handles)."""
@@ -239,6 +249,8 @@ class PlotComp(MethodRegistry):
             ref_name = dsref_all.attrs["data_name"]
 
             for var in dsprod_all.data_vars:
+                if not self._wants(var):
+                    continue
                 # Reduce "member" after narrowing to a single variable and
                 # resolving the group-suffix rename, not before: a minor
                 # signature-group (e.g. mld) may carry its own "member"
@@ -278,6 +290,8 @@ class PlotComp(MethodRegistry):
             ref_name = dsref_all.attrs["data_name"]
 
             for var in dsprod_all.data_vars:
+                if not self._wants(var):
+                    continue
                 # Reduce "member" after narrowing to a single variable and
                 # resolving the group-suffix rename -- see diagdisp_glob.
                 dsref = _drop_group_suffix(dsref_all[[var]])
@@ -337,7 +351,7 @@ class PlotComp(MethodRegistry):
             ref_name = dsref_all.attrs["data_name"]
 
             for var in dsprod_all.data_vars:
-                if var not in dsref_all:
+                if var not in dsref_all or not self._wants(var):
                     continue
                 # Same member and group-suffix handling as diagdisp_glob
                 dsref = _drop_group_suffix(dsref_all[[var]])
@@ -652,6 +666,8 @@ class PlotComp(MethodRegistry):
             dsprod = dsprod.expand_dims({"member": 1}, axis=-1)
         dsprod = dsprod.transpose("z", "time", "member")
         for var in dsref.data_vars:
+            if not self._wants(var):
+                continue
             units = dsref[var].attrs.get('units')
             fig, ax = create_subplots(nrows=1, figsize=(5, 8), title=figtitle.format(**locals()))
             ax = ax[0]
@@ -847,6 +863,8 @@ class PlotComp(MethodRegistry):
                 xtitle += f"\n{vrange}"
                 xfigname += f"_{vrange}"
             for varname in dsref.data_vars:
+                if not self._wants(varname):
+                    continue
                 units = dsref[varname].attrs.get("units")
                 daref = dsref[varname].squeeze()
                 if 'depth' not in daref.coords:
@@ -950,7 +968,9 @@ class PlotComp(MethodRegistry):
         prod_vars = set(dss_prod_mean[0].data_vars) if dss_prod_mean else set()
         for dsp in dss_prod_mean[1:]:
             prod_vars &= set(dsp.data_vars)
-        vars_to_plot = [v for v in ds_ref_data.data_vars if v in prod_vars]
+        vars_to_plot = [
+            v for v in ds_ref_data.data_vars if v in prod_vars and self._wants(v)
+        ]
 
         for var in vars_to_plot:
             for inpt in range(npts):
@@ -1083,6 +1103,8 @@ class PlotComp(MethodRegistry):
                 "{self.func_comp}/plot/{self.metazone}/{ref_name}/timeseries_sel_{var}{ncname}.png"
             )
         for var in ds_ref.data_vars:
+            if not self._wants(var):
+                continue
             for inpt in range(npts):
                 fig, axes = create_subplots(
                     nrows=2, figsize=(10, 6), x_label='Date', y_label=None, sharex=True
@@ -1478,7 +1500,7 @@ class PlotComp(MethodRegistry):
                     continue
 
                 for var in dscomp_all.data_vars:
-                    if var not in CMAP_VARS:
+                    if var not in CMAP_VARS or not self._wants(var):
                         continue
                     if dscomp_all[var].isnull().all():
                         # e.g. a correlation with too few samples everywhere
@@ -1891,7 +1913,11 @@ class PlotComp(MethodRegistry):
                     lon, lat = dsref_all["lon"], dsref_all["lat"]
 
                 for var in dscomp_all.data_vars:
-                    if var not in dsref_all.data_vars or var not in dsprod_all.data_vars:
+                    if (
+                        var not in dsref_all.data_vars
+                        or var not in dsprod_all.data_vars
+                        or not self._wants(var)
+                    ):
                         continue
                     daref = _drop_group_suffix(dsref_all[[var]])[var]
                     daprod = _drop_group_suffix(dsprod_all[[var]])[var]
@@ -1952,9 +1978,9 @@ class PlotComp(MethodRegistry):
         del fig
 
 
-def _plot_task(nc, func_comp, metazone, output, vminmax=None):
+def _plot_task(nc, func_comp, metazone, output, vminmax=None, variables=None):
     """Single plot task — must be module-level for spawn pickling."""
-    plotcomp = PlotComp(nc, func_comp, metazone, vminmax=vminmax)
+    plotcomp = PlotComp(nc, func_comp, metazone, vminmax=vminmax, variables=variables)
     plotcomp.call(output)
     plotcomp.clean()
     saved = plotcomp.saved_files
@@ -1982,7 +2008,8 @@ def main_plot(ncins, metazones, func_comp, cfg_outputs=None, kw_dask=None):
         Comparison type identifier (e.g. ``"comp_sst"``).
     cfg_outputs : dict, optional
         Mapping of output name to its output configuration (may hold a
-        ``vminmax`` entry), e.g. ``cfg["outputs"]`` from `COMP_INI`.
+        ``vminmax`` and ``variables`` entries), e.g. ``cfg["outputs"]``
+        from `COMP_INI`.
     kw_dask : tuple, optional
         Dask args as returned by `get_dask_args` (only `[0]`, the worker
         count, is used here).
@@ -1998,10 +2025,11 @@ def main_plot(ncins, metazones, func_comp, cfg_outputs=None, kw_dask=None):
     task_args = []
     for output, metas in ncins.items():
         vminmax = get_output_vminmax(cfg_outputs, output)
+        variables = get_output_option(cfg_outputs, output, "variables")
         for metazone, ncs in metas.items():
             if metazone in metazones:
                 for nc in ncs:
-                    task_args.append((nc, func_comp, metazone, output, vminmax))
+                    task_args.append((nc, func_comp, metazone, output, vminmax, variables))
 
     if not task_args:
         return []

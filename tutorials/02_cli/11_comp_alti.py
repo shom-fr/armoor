@@ -92,7 +92,8 @@ print(model)
 #
 # ``data.cfg`` has two sources: ``duacs`` (``fmt=cmems_alti_duacs``,
 # ``ref=True``) and the synthetic ``model``. The four output types
-# supported by ``armoor-comp-alti`` are requested.
+# supported by ``armoor-comp-alti`` are requested, each with a ``variables``
+# list to draw only a few figures (by default, all the variables are drawn).
 #
 # .. literalinclude:: 11_comp_alti_data.cfg
 #    :language: ini
@@ -133,7 +134,11 @@ print(sorted(os.listdir(workdir)))
 # [--tbound START END]``. ``--tbound`` overrides the metazone ``tbound``
 # for this run only; it is not needed here.
 
-subprocess.run(["armoor-comp-alti", "altizone", "comp_alti.cfg"], cwd=workdir, check=True)
+subprocess.run(
+    ["armoor-comp-alti", "altizone", "comp_alti.cfg", "--nworkers", "2"],
+    cwd=workdir,
+    check=True,
+)
 
 # %%
 # Daily and whole-window colocations
@@ -160,10 +165,10 @@ dt = xr.open_datatree(
 print(dt["synthmodel"]["comp"]["bias"].to_dataset())
 
 # %%
-# All the rendered PNGs are listed in ``ncs_comp_alti.json``: one stats
-# figure per variable, one map and one dispersion scatter per day and
-# variable, the ``mke_geos`` period map, and one global dispersion scatter
-# per variable (``mke_geos`` included).
+# All the rendered PNGs are listed in ``ncs_comp_alti.json``: for the
+# variables requested in ``data.cfg``, one stats figure per variable, one map
+# and one dispersion scatter per day, the ``mke_geos`` period map, and one
+# global dispersion scatter per variable.
 
 with open(os.path.join(workdir, "ncs_comp_alti.json")) as f:
     png_paths = json.load(f)

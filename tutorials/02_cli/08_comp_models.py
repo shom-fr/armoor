@@ -78,7 +78,9 @@ print(sorted(os.listdir(workdir)))
 # ---------------------------
 #
 # Same ``[data]`` section for both cfg files -- ``glo12`` (``ref=True``)
-# and ``model2`` -- only ``[outputs]`` differs.
+# and ``model2`` -- only ``[outputs]`` differs. ``variables=ptemp`` restricts
+# the figures to the potential temperature, the only variable this page
+# shows (all of them are drawn by default).
 #
 # .. literalinclude:: 08_comp_models_href.cfg
 #    :language: ini
@@ -98,7 +100,9 @@ print(sorted(os.listdir(workdir)))
 # (``href=reference``, ``[[vlevel]]``) and ``modelzone_cloud`` (a single
 # ``cloud`` point, ``[[vrange]]``). ``armoor-comp-models``'s ``maps``
 # specifically needs ``[[trange_seq]]`` (not a bare ``tfreq=``) -- it
-# flags the bare form as conflicting.
+# flags the bare form as conflicting. To keep this example short, both are
+# limited to two weeks, ``modelzone_href`` to a small box and
+# ``modelzone_cloud`` to a single 0-500m depth bin.
 #
 # .. literalinclude:: 08_comp_models_metazones.cfg
 #    :language: ini
@@ -130,13 +134,13 @@ print(sorted(os.listdir(workdir)))
 
 subprocess.run(
     ["armoor-comp-models", "modelzone_href", "comp_models_href.cfg",
-     "--jsonfile", "ncs_href.json"],
+     "--jsonfile", "ncs_href.json", "--nworkers", "2"],
     cwd=workdir,
     check=True,
 )
 subprocess.run(
     ["armoor-comp-models", "modelzone_cloud", "comp_models_cloud.cfg",
-     "--jsonfile", "ncs_cloud.json"],
+     "--jsonfile", "ncs_cloud.json", "--nworkers", "2"],
     cwd=workdir,
     check=True,
 )
@@ -198,7 +202,7 @@ show_png(mdiagts_png)
 # The ``cloud``/``vrange`` figures
 # --------------------------------------
 #
-# From ``modelzone_cloud`` -- a single point (46.5N, 11W), 3 depth bins.
+# From ``modelzone_cloud`` -- a single point (46.5N, 11W), 0-500m.
 
 with open(os.path.join(workdir, "ncs_cloud.json")) as f:
     png_paths_cloud = json.load(f)
@@ -207,28 +211,17 @@ with open(os.path.join(workdir, "ncs_cloud.json")) as f:
 # Multiple vertical profiles (``mvprofiles``)
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-mvprofiles_png = next(
-    p for p in png_paths_cloud if "mvprofiles_model2_ptemp_" in p and "0.0-50.0" in p
-)
+mvprofiles_png = next(p for p in png_paths_cloud if "mvprofiles_model2_ptemp_" in p)
 show_png(mvprofiles_png)
 
 # %%
-# Single-profile vertical profile (``uvprofiles``) and theta-S diagram (``udiagts``)
-# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# Theta-S diagram at a point (``udiagts``)
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 #
-# Both need ``"concat": ["time"], "output": "merge"`` for
-# ``armoor-comp-models`` -- unlike Argo's version, they merge *all 3 depth
-# bins and all 3 weeks* into one figure here, so with GLO12's own coarse
-# 9-level sample resolution this comes out busier (and the legend repeats
-# once per merged slice) than the clean, single-bin Argo equivalent. Still
-# real data, just a less polished view -- a genuine gap in how this
-# otype's legend/labeling handles a multi-bin merge, not something this
-# tutorial works around.
+# Both models at the ``cloud`` point, all dates and depths in one figure:
+# ``model2`` comes out warmer and fresher than ``glo12``, as built above.
+# See :doc:`04_comp_config` for ``uvprofiles``, not drawn here.
 
-uvprofiles_png = next(p for p in png_paths_cloud if "uvprofiles_ptemp_" in p)
-show_png(uvprofiles_png)
-
-# %%
 udiagts_png = next(p for p in png_paths_cloud if "udiagts_" in p)
 show_png(udiagts_png)
 

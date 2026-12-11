@@ -105,7 +105,8 @@ print(sorted(os.listdir(workdir)))
 # a byproduct (see below).
 
 subprocess.run(
-    ["armoor-data", "datazone", "data.cfg", "--jsonfile", "ncs_png.json"],
+    ["armoor-data", "datazone", "data.cfg", "--jsonfile", "ncs_png.json",
+     "--nworkers", "2"],
     cwd=workdir,
     check=True,
 )

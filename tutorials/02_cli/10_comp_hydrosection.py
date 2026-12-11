@@ -93,6 +93,8 @@ print(sorted(os.listdir(workdir)))
 #
 # ``data.cfg`` has two sources: ``model`` (the synthetic gridded product)
 # and ``glider`` (``fmt=cmems_insitu``, ``platform=glider``, ``ref=True``).
+# ``variables`` restricts the figures to three of the seven compared
+# variables, one of each kind (see below); all of them are drawn by default.
 #
 # .. literalinclude:: 10_comp_hydrosection_data.cfg
 #    :language: ini
@@ -136,7 +138,7 @@ print(sorted(os.listdir(workdir)))
 
 subprocess.run(
     ["armoor-comp-hydrosection", "hydro", "comp_hydrosection.cfg",
-     "--jsonfile", "ncs.json"],
+     "--jsonfile", "ncs.json", "--nworkers", "2"],
     cwd=workdir,
     check=True,
 )
@@ -162,7 +164,7 @@ print({c: sorted(ref_data[c].to_dataset().data_vars) for c in ref_data.children}
 # The figures
 # ---------------
 #
-# One PNG per variable, listed in ``ncs.json``: a ``pcolormesh`` section
+# One PNG per requested variable, listed in ``ncs.json``: a ``pcolormesh`` section
 # (model / reference / difference) for the depth-resolved variables, and a
 # line plot for ``mld``/``cgeo``.
 

@@ -7,6 +7,11 @@ Develop
 New features
 ------------
 
+- Added a ``variables`` option to each ``[outputs]`` block of the
+  ``armoor-comp-*`` configuration: only the figures of these variables are
+  drawn (default: all of them). The tutorials use it, along with shorter
+  periods, to draw only a few figures per output and keep the Read the Docs
+  build within its time limit.
 - Added ``armoor-comp-alti``: new comparison of model ``ssh`` outputs against
   altimetry products (``fmt=cmems_alti_duacs``), on ``ssh`` (adt for the
   satellite), ``sla``, Eddy Kinetic Energy from sla (``eke``), Kinetic Energy

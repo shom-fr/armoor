@@ -59,7 +59,8 @@ def show_png(path):
 # ``metazones.cfg`` sets ``href=reference`` (regrid the model onto the
 # satellite's grid) and ``tfreq=1d`` (one colocation per day); the polygon
 # is tightened to the SST sample's own footprint so the comparison stays
-# on the region both sources actually cover.
+# on the region both sources actually cover, and ``tbound`` to its first
+# three days, to keep this example short.
 #
 # .. literalinclude:: 05_comp_sst_metazones.cfg
 #    :language: ini
@@ -90,8 +91,14 @@ print(sorted(os.listdir(workdir)))
 # argo-specific): with ``href`` colocation there's no cloud of nearby
 # points to pick a radius for. ``--qc`` filters satellite pixels by
 # quality flag (not used here, to keep the sample's own points).
+# ``--nworkers`` is the number of processes used for plotting: two are
+# enough for so few figures.
 
-subprocess.run(["armoor-comp-sst", "sstzone", "comp_sst.cfg"], cwd=workdir, check=True)
+subprocess.run(
+    ["armoor-comp-sst", "sstzone", "comp_sst.cfg", "--nworkers", "2"],
+    cwd=workdir,
+    check=True,
+)
 
 # %%
 # Looking at the scores

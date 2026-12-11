@@ -87,6 +87,42 @@ class TestPlotCompConstruction:
             plotcomp.clean()
 
 
+class TestVariablesOption:
+    """The ``variables`` option limits the figures to the listed variables."""
+
+    def test_config_accepts_a_single_name_and_a_list(self, tmp_path):
+        from armoor.cli import COMP_INI
+        from xoa.cfgm import ConfigManager
+
+        cfgfile = tmp_path / "comp.cfg"
+        cfgfile.write_text(
+            "[outputs]\nfmt=png\n"
+            "[[a]]\notype=maps\nvariables=ptemp\n"
+            "[[b]]\notype=timeseries\nvariables=ptemp, sal\n"
+            "[[c]]\notype=diagdisp_glob\n"
+        )
+        outputs = ConfigManager(COMP_INI).load(str(cfgfile))["outputs"]
+        assert outputs["a"]["variables"] == ["ptemp"]
+        assert outputs["b"]["variables"] == ["ptemp", "sal"]
+        assert outputs["c"]["variables"] is None
+
+    @pytest.mark.parametrize(
+        "variables, nfigs", [(None, 1), (["ptemp"], 1), (["sal"], 0)]
+    )
+    def test_maps_only_draws_the_listed_variables(self, tmp_path, variables, nfigs):
+        nc = _make_map_datatree(tmp_path)
+        plotcomp = PlotComp(nc, "comp_sst", "mz1", variables=variables)
+        axes = [MagicMock(), MagicMock(), MagicMock()]
+        try:
+            with patch(
+                "armoor.comp.plot.create_subplots", return_value=(MagicMock(), axes)
+            ), patch.object(plotcomp, "save_figure") as save:
+                plotcomp.maps()
+        finally:
+            plotcomp.clean()
+        assert save.call_count == nfigs
+
+
 class TestMapsVminmaxOverride:
     """maps() must use a configured vminmax entry for a variable's color
     scale instead of computing it from the data, but only for variables
@@ -239,7 +275,7 @@ class TestPlotTaskThreadsVminmax:
             mock_instance = mock_cls.return_value
             mock_instance.saved_files = []
             _plot_task(nc, "comp_sst", "mz1", "maps", vminmax={"ptemp": (1.0, 2.0)})
-        mock_cls.assert_called_once_with(nc, "comp_sst", "mz1", vminmax={"ptemp": (1.0, 2.0)})
+        mock_cls.assert_called_once_with(nc, "comp_sst", "mz1", vminmax={"ptemp": (1.0, 2.0)}, variables=None)
 
 
 class TestMainPlotExtractsVminmaxFromCfgOutputs:
@@ -253,7 +289,7 @@ class TestMainPlotExtractsVminmaxFromCfgOutputs:
              patch("armoor.comp.plot._plot_task", return_value=["out.png"]) as mock_task:
             png_paths = main_plot(ncins, ["mz1"], "comp_sst", cfg_outputs=cfg_outputs)
 
-        mock_task.assert_called_once_with(nc, "comp_sst", "mz1", "maps", {"ptemp": (5.0, 30.0)})
+        mock_task.assert_called_once_with(nc, "comp_sst", "mz1", "maps", {"ptemp": (5.0, 30.0)}, None)
         assert png_paths == ["out.png"]
 
     def test_no_cfg_outputs_passes_none_vminmax(self, tmp_path):
@@ -264,4 +300,4 @@ class TestMainPlotExtractsVminmaxFromCfgOutputs:
              patch("armoor.comp.plot._plot_task", return_value=["out.png"]) as mock_task:
             main_plot(ncins, ["mz1"], "comp_sst")
 
-        mock_task.assert_called_once_with(nc, "comp_sst", "mz1", "maps", None)
+        mock_task.assert_called_once_with(nc, "comp_sst", "mz1", "maps", None, None)

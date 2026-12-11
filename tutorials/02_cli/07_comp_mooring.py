@@ -86,7 +86,7 @@ print(sorted(os.listdir(workdir)))
 # <radius> [--qc ...]``, same shape as ``armoor-comp-argo``.
 
 subprocess.run(
-    ["armoor-comp-mooring", "moorzone", "comp_mooring.cfg", "20.0"],
+    ["armoor-comp-mooring", "moorzone", "comp_mooring.cfg", "20.0", "--nworkers", "2"],
     cwd=workdir,
     check=True,
 )
