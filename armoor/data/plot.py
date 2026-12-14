@@ -1750,7 +1750,7 @@ class PlotEddies(_PlotDataBase):
 
         # Define grid resolution
         lat_bins = np.arange(
-            dse.y_vmax_contour.min().values, dse.y_vmax_contour_vmax_contour.max().values + map_boxsize, map_boxsize
+            dse.y_vmax_contour.min().values, dse.y_vmax_contour.max().values + map_boxsize, map_boxsize
         )
         lon_bins = np.arange(
             dse.x_vmax_contour.min().values, dse.x_vmax_contour.max().values + map_boxsize, map_boxsize
@@ -1819,7 +1819,7 @@ class PlotEddies(_PlotDataBase):
 
         time_title, time_figname = format_time_label(dse.attrs, ds=dse)
 
-        unwanted_vars = DataEddies.outputs_params['histogram_eddies']['unwanted_vars']
+        unwanted_vars = DataEddies.outputs_params['histogram_eddies'].unwanted_vars
         variables = [var for var in dse.data_vars if not any(var.endswith(x) for x in unwanted_vars)]
 
         for var in variables:
@@ -1844,7 +1844,7 @@ class PlotEddies(_PlotDataBase):
             
             xlabel = get_x_label_units(dse, var)
             ax.set_xlabel(xlabel)
-            ax.set_xticks(bins[:-1])
+            ax.set_xticks(bins)
             ax.set_ylabel('Number of eddies')
             ax.set_yticks(get_intuitive_bins(ax.get_yticks()))
             ax.set_ylim(0.8 * ax.get_ylim()[0])
@@ -1926,7 +1926,7 @@ class PlotEddies(_PlotDataBase):
             ax.grid(axis='y', linestyle='--', alpha=0.5, color='black')
 
             xlabel = get_x_label_units(dse, var)
-            ax.set_xlabel(xabel)
+            ax.set_xlabel(xlabel)
             ax.set_ylabel('Density')
 
             ax.plot(
