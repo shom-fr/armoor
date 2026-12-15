@@ -12,7 +12,7 @@ import pandas as pd
 import xarray as xr
 import pytest
 
-from armoor.datatype import compute_diags
+from armoor.data.datatype import compute_diags
 
 
 # ---------------------------------------------------------------------------
