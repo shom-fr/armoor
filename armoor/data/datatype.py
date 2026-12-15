@@ -59,7 +59,7 @@ class DataType:
             for fmt in cls.fmts:
                 _REGISTRY[fmt] = instance
 
-    def compute_diags(self, ds, otype):
+    def compute_diags(ds, otype):
         """Add the diagnostics of this data type to a dataset of an output
 
         No-op by default.
@@ -76,6 +76,15 @@ class DataType:
         xarray.Dataset
             `ds`, with the diagnostics added.
         """
+        from armoor.diags.eddies import compute_vars
+
+        ds = compute_vars(ds)
+
+        if otype == "pdf_eddies":
+            from armoor.diags.eddies import diag_pdf
+
+            ds = diag_pdf(ds)
+
         return ds
 
     def validate_load_params(self, fmt, metazones):
@@ -269,17 +278,27 @@ class DataMeteo(DataOceanModel):
 class DataEddies(DataType):
     """Eddy-detection tool output (py-eddy-tracker, sacso, shoot)."""
 
+    # sort-time keys are used to gather subdatasets in case of trange
     name = "eddies"
     fmts = ("eddy_pet", "eddy_sacso", "eddy_shoot")
     data_vars = ["vmax_area", "vmax_radius"]
     forbidden_params = ["tfreq", "vlevel", "vrange", "cloud"]
     outputs_params = {
-        "pdf_eddies": OutputSpec(
-            # Eddy detections are obs-indexed (one row per detection), not
-            # on a regular time/z grid -- concatenate along "obs" instead
-            # of the time/z-based stats_over/split_by the other types of
-            # armoor.data.datatype use. See armoor.diags.eddies.pdf.
+        "map_eddies": OutputSpec(
+            conflicts={"time": ("trange_seq",)},
+        ),
+        "map_occurence_eddies": OutputSpec(
+            split_by=("time",),
+        ),
+        "histogram_eddies": OutputSpec(
+            split_by=("time",),
+            unwanted_vars=("_pdf", "_cen", "_contour", "eddy_type"),
+        ),
+        "timeseries_eddies": OutputSpec(
             concat_along=("obs",),
+        ),
+        "pdf_eddies": OutputSpec(
+            split_by=("time",),
         ),
     }
 

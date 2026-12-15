@@ -70,6 +70,8 @@ class OutputSpec:
     member_mean_only: bool
         Comparisons: the plots of the output only use the member-averaged
         product, so the member-resolved data are not kept.
+    unwanted_vars: tuple of str
+        Incompatible variables to remove from the output.
 
     Raises
     ------
@@ -88,6 +90,7 @@ class OutputSpec:
     per_profile: bool = False
     keep_unmerged: bool = False
     member_mean_only: bool = False
+    unwanted_vars: tuple[str, ...] = ()
 
     def __post_init__(self):
         set_ = object.__setattr__  # frozen
