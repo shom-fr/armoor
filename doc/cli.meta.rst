@@ -50,7 +50,9 @@ Hereafter we give some details about the available parameters:
         method = linear     # optional, interpolation method (defaults to linear)
 
 - ``tide``: tidal filters (godin, demerliac, 25h mean).
-- ``tresample``: time resampling at given frequency.
+- ``tresample``: time averaging at given frequency. The times are the centers
+  of the periods (12:00 for a daily mean). Nothing is done when the time step
+  of the data is longer than the frequency.
 - ``tsmooth``: time smoothing over a given period.
 - ``polygon``: list of coordinate (lat/lon) defining a polygon to filter out not needed data.
 - ``cloud``: list of coordinate (lat/lon) defining a cloud of point over which data will be interpolated.
