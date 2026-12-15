@@ -59,7 +59,7 @@ class DataType:
             for fmt in cls.fmts:
                 _REGISTRY[fmt] = instance
 
-    def compute_diags(self, ds, otype):
+    def compute_diags(ds, otype):
         """Add the diagnostics of this data type to a dataset of an output
 
         No-op by default.

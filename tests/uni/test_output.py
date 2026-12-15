@@ -334,7 +334,7 @@ class TestConcatenateDatasets:
 
 def test_compute_diags():
     ds = xr.Dataset({"vmax_area": ("obs", [np.pi], {'units':'m2'})})
-    ds = DataType.compute_diags(ds, "netcdf")
+    ds = DataType.compute_diags(ds, "map_eddies")
 
     assert "vmax_radius" in ds
     np.testing.assert_allclose(ds["vmax_radius"], [1.0])
