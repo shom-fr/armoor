@@ -7,6 +7,7 @@ from armoor.stats import pdf
 
 logger = logging.getLogger(__name__)
 
+
 def diag_pdf(ds: xr.Dataset) -> xr.Dataset:
     """Compute per-variable PDFs for cyclonic and anticyclonic eddies.
 
@@ -30,11 +31,11 @@ def diag_pdf(ds: xr.Dataset) -> xr.Dataset:
     dsc = ds.where(ds.eddy_type == 'cyclone', drop=True)
 
     variables = [var for var in DataEddies.data_vars if var in ds.data_vars]
-    if dsa.sizes['obs']>1:
+    if dsa.sizes['obs'] > 1:
         dsa = pdf(dsa, variables)
     else:
         logger.info('Single or no anticyclonic observation for dataset : pdf cannot be computed.')
-    if dsc.sizes['obs']>1:
+    if dsc.sizes['obs'] > 1:
         dsc = pdf(dsc, variables)
     else:
         logger.info('Single or no cyclonic observation for dataset : pdf cannot be computed.')

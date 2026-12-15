@@ -12,6 +12,8 @@ import pandas as pd
 import xarray as xr
 import pytest
 
+from armoor.datatype import compute_diags
+
 
 # ---------------------------------------------------------------------------
 # Stub heavy optional deps before any armoor imports
@@ -52,7 +54,6 @@ from armoor.comp.output import (
 from armoor.output_spec import OutputSpec
 from armoor.combine import concat_time
 from armoor.comp.output import OutputProcessor as compOutputProcessor
-from armoor.data.output import OutputProcessor as dataOutputProcessor
 
 
 # ---------------------------------------------------------------------------
@@ -332,9 +333,8 @@ class TestConcatenateDatasets:
 # ---------------------------------------------------------------------------
 
 def test_compute_diags():
-    processor = dataOutputProcessor()
     ds = xr.Dataset({"vmax_area": ("obs", [np.pi], {'units':'m2'})})
-    ds = processor._compute_diags(ds, "netcdf")
+    ds = compute_diags(ds, "netcdf")
 
     assert "vmax_radius" in ds
     np.testing.assert_allclose(ds["vmax_radius"], [1.0])
@@ -352,7 +352,7 @@ class TestProcessColocPairMemberData:
     every product is what OOMs large comp_argo timeseries runs."""
 
     def setup_method(self):
-        self.processor = OutputProcessor(func_comp="comp_argo")
+        self.processor = compOutputProcessor(func_comp="comp_argo")
         time = pd.date_range("2024-01-01", periods=3, freq="D")
         z = [0.0, 10.0]
         member = np.arange(4)

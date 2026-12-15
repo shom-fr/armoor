@@ -1750,10 +1750,14 @@ class PlotEddies(_PlotDataBase):
 
         # Define grid resolution
         lat_bins = np.arange(
-            dse.y_vmax_contour.min().values, dse.y_vmax_contour.max().values + map_boxsize, map_boxsize
+            dse.y_vmax_contour.min().values,
+            dse.y_vmax_contour.max().values + map_boxsize,
+            map_boxsize,
         )
         lon_bins = np.arange(
-            dse.x_vmax_contour.min().values, dse.x_vmax_contour.max().values + map_boxsize, map_boxsize
+            dse.x_vmax_contour.min().values,
+            dse.x_vmax_contour.max().values + map_boxsize,
+            map_boxsize,
         )
 
         # Split by eddy_type
@@ -1820,7 +1824,9 @@ class PlotEddies(_PlotDataBase):
         time_title, time_figname = format_time_label(dse.attrs, ds=dse)
 
         unwanted_vars = DataEddies.outputs_params['histogram_eddies'].unwanted_vars
-        variables = [var for var in dse.data_vars if not any(var.endswith(x) for x in unwanted_vars)]
+        variables = [
+            var for var in dse.data_vars if not any(var.endswith(x) for x in unwanted_vars)
+        ]
 
         for var in variables:
             all_data = np.concatenate([dsa[var], dsc[var]])
@@ -1841,7 +1847,7 @@ class PlotEddies(_PlotDataBase):
                 alpha=0.8,
                 align='left',
             )
-            
+
             xlabel = get_x_label_units(dse, var)
             ax.set_xlabel(xlabel)
             ax.set_xticks(bins)
@@ -1855,7 +1861,6 @@ class PlotEddies(_PlotDataBase):
             )
 
             self.save_figure(f, figname)
-    
 
     def timeseries_eddies(self):
         """
@@ -1863,7 +1868,7 @@ class PlotEddies(_PlotDataBase):
 
         """
         dse = self.dt.children["data"].to_dataset()
-        
+
         f, ax = plt.subplots(nrows=1, figsize=(10, 6), dpi=200)
         # In any case, the concat-obs option from datatype groups every ranges into one dataset
         if "trange_seq" in dse.attrs:
@@ -1872,17 +1877,12 @@ class PlotEddies(_PlotDataBase):
             time_max = max(dse.time).values
             bins = pd.date_range(time_min, time_max, freq=trange_seq).to_numpy()
             if bins[-1] != time_max:
-                bins = np.concatenate(
-                    (
-                        bins,
-                        np.asarray([time_max])
-                    )
-                )  # always include tmax in bins
+                bins = np.concatenate((bins, np.asarray([time_max])))  # always include tmax in bins
             grouped = dse.obs.groupby_bins('time', bins, right=False)
             counts = grouped.count()
-            counts = counts.where(counts==counts,0)
+            counts = counts.where(counts == counts, 0)
             xvals = bins[:-1] + np.diff(bins) / 2
-            del bins, grouped          
+            del bins, grouped
             time_title = f'time range {trange_seq}'
             time_figname = f'_trange{trange_seq}'
             ax.set_xticks(xvals)
@@ -1890,7 +1890,7 @@ class PlotEddies(_PlotDataBase):
         else:
             xvals, counts = np.unique(dse.time, return_counts=True)
             time_title, time_figname = format_time_label(dse.attrs, ds=dse)
-        
+
         title = dse.data_name + ' - ' + time_title
         f.suptitle(title, y=0.95, fontsize=15, fontweight='bold')
         ax.plot(xvals, counts, color='#01153E', alpha=0.8, marker='.')

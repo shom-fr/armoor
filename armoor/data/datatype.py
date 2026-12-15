@@ -76,6 +76,15 @@ class DataType:
         xarray.Dataset
             `ds`, with the diagnostics added.
         """
+        from armoor.diags.eddies import compute_vars
+
+        ds = compute_vars(ds)
+
+        if otype == "pdf_eddies":
+            from armoor.diags.eddies import diag_pdf
+
+            ds = diag_pdf(ds)
+
         return ds
 
     def validate_load_params(self, fmt, metazones):
@@ -277,20 +286,20 @@ class DataEddies(DataType):
     outputs_params = {
         "map_eddies": OutputSpec(
             conflicts={"time": ("trange_seq",)},
-            ),
+        ),
         "map_occurence_eddies": OutputSpec(
             split_by=("time",),
-            ),
+        ),
         "histogram_eddies": OutputSpec(
             split_by=("time",),
             unwanted_vars=("_pdf", "_cen", "_contour", "eddy_type"),
-            ),
+        ),
         "timeseries_eddies": OutputSpec(
             concat_along=("obs",),
-            ),
+        ),
         "pdf_eddies": OutputSpec(
             split_by=("time",),
-            ),
+        ),
     }
 
     def compute_diags(self, ds, otype):

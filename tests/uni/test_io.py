@@ -190,7 +190,7 @@ class TestFillValue:
         ds = xr.Dataset(
             {
                 "eddy_type": ("obs", np.array([-1, 1], dtype="int8")),
-                "center_lat": ("obs", np.array([45.0, np.nan])),
+                "y_cen": ("obs", np.array([45.0, np.nan])),
             }
         )
         path = str(tmp_path / f"eddies.{ext}")
@@ -205,5 +205,5 @@ class TestFillValue:
 
         assert res.eddy_type.dtype == "int8"
         np.testing.assert_array_equal(res.eddy_type, [-1, 1])
-        np.testing.assert_array_equal(res.center_lat, [45.0, np.nan])
+        np.testing.assert_array_equal(res.y_cen, [45.0, np.nan])
         assert res.center_lat.encoding["_FillValue"] == -99999

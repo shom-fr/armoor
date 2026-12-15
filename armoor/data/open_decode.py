@@ -3283,6 +3283,7 @@ def open_decode_eddy_shoot(path_files):
     xarray.Dataset
         Dataset
     """
+
     # Open
     def preprocessing(ds):
         """Set "time" as a coordinate before concatenating along "obs"."""
