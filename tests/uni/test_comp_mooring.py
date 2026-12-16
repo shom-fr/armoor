@@ -47,6 +47,9 @@ def comp_mooring_run(tmp_path_factory):
     fmt=png
     [[timeseries]]
     otype=timeseries
+    [[spectrum]]
+    otype=spectrum
+    segment=4D
 """)
 
     metafile = tmp_path / "metazones.cfg"
@@ -119,4 +122,47 @@ def test_timeseries_plot_renders(comp_mooring_run):
         assert len(pc.saved_files) == 1
         f = Path(pc.saved_files[0])
         assert f.name == f"timeseries_stats_temp_{vlevel}.png"
+        assert f.stat().st_size > 0
+
+
+def _spectrum_zarr(output_root, station):
+    return output_root / station / "spectrum" / STATIONS[station] / "all.zarr"
+
+
+def test_spectrum_output(comp_mooring_run):
+    """The spectrum output holds the frequency spectra of the common
+    variable (temp) of both sides over 4-day Welch segments, their slopes,
+    band variances and their comparison, but not the raw data."""
+    pytest.importorskip("xoa.spectral")
+    for station in STATIONS:
+        dt = xr.open_datatree(_spectrum_zarr(comp_mooring_run, station))
+        model = dt["glo12"]
+        assert set(model["ref"].children) == {"spectrum", "slope", "band_variance"}
+        assert set(model["comp"].children) == {"ratio", "band_ratio", "slope_diff"}
+        spec = model["ref"]["spectrum"].to_dataset()
+        assert set(spec.data_vars) == {"temp"}
+        assert spec.frequency.attrs["units"] == "cpd"
+        assert float(spec.frequency[0]) == pytest.approx(0.25)  # 4-day segments
+        assert bool((spec["temp"] > 0).all())
+        ratio = model["comp"]["band_ratio"].to_dataset()["temp"]
+        assert "diurnal" in ratio.band.values
+        assert bool(ratio.notnull().all())
+        dt.close()
+
+
+def test_spectrum_plot_renders(comp_mooring_run):
+    """PlotComp.spectrum() renders one PNG per station and variable."""
+    pytest.importorskip("xoa.spectral")
+    from pathlib import Path
+
+    from armoor.comp.plot import PlotComp
+
+    for station, vlevel in STATIONS.items():
+        pc = PlotComp(str(_spectrum_zarr(comp_mooring_run, station)), "comp_mooring", "moorzone")
+        pc.call("spectrum")
+        pc.clean()
+
+        assert len(pc.saved_files) == 1
+        f = Path(pc.saved_files[0])
+        assert f.name == f"spectrum_temp_{vlevel}.png"
         assert f.stat().st_size > 0

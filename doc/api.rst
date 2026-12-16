@@ -49,6 +49,7 @@ Package API
     armoor.comp.misc
     armoor.comp.output
     armoor.comp.plot
+    armoor.comp.spectra
     armoor.comp.stats
     armoor.data
     armoor.data.datatype

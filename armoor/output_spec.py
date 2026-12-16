@@ -70,6 +70,10 @@ class OutputSpec:
     member_mean_only: bool
         Comparisons: the plots of the output only use the member-averaged
         product, so the member-resolved data are not kept.
+    spectra: bool
+        Comparisons: compute the spectra of the data combined over the files
+        of a group, with the ``spectral_comp`` of the comparison (see
+        :mod:`armoor.comp.spectra`), instead of the statistics of each file.
 
     Raises
     ------
@@ -88,6 +92,7 @@ class OutputSpec:
     per_profile: bool = False
     keep_unmerged: bool = False
     member_mean_only: bool = False
+    spectra: bool = False
 
     def __post_init__(self):
         set_ = object.__setattr__  # frozen
@@ -106,6 +111,8 @@ class OutputSpec:
             )
         if "obs" in self.concat_along and len(self.concat_along) > 1:
             raise ValueError("Cannot concatenate along obs and another dimension")
+        if self.spectra and (self.stats_over or self.per_profile or self.keep_unmerged):
+            raise ValueError("Spectra exclude stats_over, per_profile and keep_unmerged")
 
     def check_mparams(self, mparams) -> str | None:
         """Check that the parameters of a metazone suit this output

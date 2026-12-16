@@ -7,6 +7,20 @@ Develop
 New features
 ------------
 
+- Added a ``spectrum`` output to ``armoor-comp-alti`` and
+  ``armoor-comp-mooring``: power spectral densities of the products and of
+  the reference, their slopes and their variance in bands of scales, and
+  their ratios (new ``armoor.comp.spectra.SpectralComp``, with
+  ``WavenumberSpectralComp`` for the isotropic wavenumber spectra of the sea
+  surface height and ``FrequencySpectralComp`` for the frequency spectra of
+  the time series, computed with ``xoa.spectral``). The spectra of the
+  product members are averaged, rather than the spectrum of their average,
+  which would lack the energy of their spread. The spectra are computed
+  once the colocated files are combined (new ``spectra`` field of
+  ``armoor.output_spec.OutputSpec`` and
+  ``armoor.comp.comparison.Comparison.compute_spectra``), and plotted by
+  ``armoor.comp.plot.PlotComp.spectrum``. The new ``segment`` output option
+  sets the length of the Welch segments of the frequency spectra.
 - Added a ``variables`` option to each ``[outputs]`` block of the
   ``armoor-comp-*`` configuration: only the figures of these variables are
   drawn (default: all of them). The tutorials use it, along with shorter

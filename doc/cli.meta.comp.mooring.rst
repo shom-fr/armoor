@@ -128,6 +128,13 @@ outputs
 -------
 
     - ``timeseries``
+    - ``spectrum``: frequency spectra of the time series at each depth,
+      averaged over the model points around the mooring (members), with
+      the Welch method over segments of ``segment`` (the whole series by
+      default), their slopes above 2.5 cycles per day and their variance in
+      the subtidal (below 0.8 cpd), diurnal (0.8 to 1.2 cpd), semidiurnal
+      (1.7 to 2.2 cpd) and higher frequency bands. A model sampled daily has
+      no energy above 0.5 cpd, whatever the frequency of the colocation.
 
 .. argparse::
     :module: armoor.cli.main
