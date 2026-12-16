@@ -2042,11 +2042,7 @@ class PlotComp(MethodRegistry):
                     # A few wavenumbers only on small domains: show the points
                     marker="o" if da.sizes[dim] < 5 else None,
                 )
-                # plot_band_variance wants 1D variances: drop z, already split
-                da_band = ds_band[var]
-                band_variances[name] = da_band.squeeze(
-                    [d for d in da_band.dims if d != "band"], drop=True
-                )
+                band_variances[name] = ds_band[var]
             add_spectral_bands(ax_spec, ds_ref_band[var])
             ax_spec.legend(loc="lower left", fontsize=7)
 
