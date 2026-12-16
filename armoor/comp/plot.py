@@ -128,53 +128,13 @@ def _drifter_map_extent(lonmin, lonmax, latmin, latmax):
     return aspect_ratio, [view_lonmin, view_lonmax], [view_latmin, view_latmax], 1 / cosfac
 
 
-def _spectrum_1d(da, dim):
-    """Reduce a spectrum to its spectral dimension.
-
-    The spectral outputs are split by depth (comp_mooring) or averaged over
-    time (comp_alti), so that the other dimensions have a single element:
-    any left is averaged, with a warning.
-    """
-    da = da.squeeze([d for d in da.dims if d != dim and da.sizes[d] == 1], drop=True)
-    others = [d for d in da.dims if d != dim]
-    if others:
-        logger.warning(f"{da.name}: averaging the spectrum over {others}")
-        da = da.mean(others, keep_attrs=True)
-    return da
-
-
-def _spectral_bands(ds_band):
-    """Bands of a ``band_variance`` dataset, as names mapped to (min, max)."""
-
-    def bound(value):
-        return None if np.isnan(value) else float(value)
-
-    return {
-        str(name): (bound(kmin), bound(kmax))
-        for name, kmin, kmax in zip(ds_band.band.values, ds_band.kmin.values, ds_band.kmax.values)
-    }
-
-
-def _psd_label(da, units):
-    """Label of the axis of a spectrum, like ``Power spectral density [°C² / cpd]``.
-
-    It avoids the superscript minus of `xoa.plot.get_label`, which the
-    fonts of the plots lack.
-    """
-    from xoa.plot import get_label
-
-    data_units = da.attrs.get("data_units")
-    if not data_units:
-        return "Power spectral density"
-    pretty = get_label(xr.DataArray(0.0, attrs={"units": data_units})).strip("[]")
-    if "⁻" in pretty or " " in pretty:
-        pretty = f"({data_units})"
-    return f"Power spectral density [{pretty}² / {units}]"
-
-
 def _slope_range_label(attrs, units):
-    """Label of the range of the slope fits, from the attrs of a ``slope`` dataset."""
-    kmin, kmax = attrs.get("slope_min", np.nan), attrs.get("slope_max", np.nan)
+    """Label of the range of the slope fits, from the attrs of a slope.
+
+    The range is in the ``kmin`` and ``kmax`` attributes set by
+    `xoa.spectral.spectral_slope`, NaN meaning unbounded.
+    """
+    kmin, kmax = attrs.get("kmin", np.nan), attrs.get("kmax", np.nan)
     if np.isnan(kmin) and np.isnan(kmax):
         return "slopes fitted over the whole spectrum"
     kmin = "0" if np.isnan(kmin) else f"{kmin:.3g}"
@@ -2038,7 +1998,6 @@ class PlotComp(MethodRegistry):
         xtitle, ncname = format_vertical_label(ds_ref.attrs)
         dim = "wavenumber" if "wavenumber" in ds_ref.dims else "frequency"
         units = ds_ref[dim].attrs.get("units", "")
-        bands = _spectral_bands(ds_ref_band)
         figname = "{self.func_comp}/plot/{self.metazone}/{ref_name}/spectrum_{var}{ncname}.png"
 
         dts_prod = [self.dt[prod]["prod"] for prod in prods]
@@ -2057,7 +2016,7 @@ class PlotComp(MethodRegistry):
             title_lines = [self.plot_title, self.metazone]
             if xtitle.strip():
                 title_lines.append(xtitle.strip())
-            title_lines.append(f"{var}, {_slope_range_label(ds_ref_slope.attrs, units)}")
+            title_lines.append(f"{var}, {_slope_range_label(ds_ref_slope[var].attrs, units)}")
             fig.suptitle("\n".join(title_lines), y=0.99)
 
             lines = [(ref_name, ds_ref, ds_ref_slope, ds_ref_band, "k")]
@@ -2071,7 +2030,7 @@ class PlotComp(MethodRegistry):
             for iline, (name, ds, ds_slope, ds_band, color) in enumerate(lines):
                 slope = float(ds_slope[var].squeeze())
                 label = f"{name} (slope {slope:.2f})" if np.isfinite(slope) else name
-                da = _spectrum_1d(ds[var], dim)
+                da = ds[var]
                 plot_spectrum(
                     da.rename(label),
                     ax=ax_spec,
@@ -2083,9 +2042,12 @@ class PlotComp(MethodRegistry):
                     # A few wavenumbers only on small domains: show the points
                     marker="o" if da.sizes[dim] < 5 else None,
                 )
-                band_variances[name] = _spectrum_1d(ds_band[var], "band")
-            ax_spec.set_ylabel(_psd_label(ds_ref[var], units))
-            add_spectral_bands(ax_spec, bands)
+                # plot_band_variance wants 1D variances: drop z, already split
+                da_band = ds_band[var]
+                band_variances[name] = da_band.squeeze(
+                    [d for d in da_band.dims if d != "band"], drop=True
+                )
+            add_spectral_bands(ax_spec, ds_ref_band[var])
             ax_spec.legend(loc="lower left", fontsize=7)
 
             plot_band_variance(band_variances, ax=ax_band, ref=ref_name, log=True)

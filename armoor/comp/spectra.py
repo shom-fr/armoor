@@ -24,8 +24,6 @@ The computation itself lives in `xoa.spectral`.
 import logging
 from typing import ClassVar
 
-import numpy as np
-import pandas as pd
 import xarray as xr
 
 from armoor import ArmoorError, stats
@@ -170,9 +168,9 @@ class SpectralComp:
         dict
             ``spectrum``, ``slope`` and ``band_variance`` datasets, with the
             attributes of `ds` (like ``data_name``) and its ``lon`` and
-            ``lat`` coordinates, for the minimaps of the plots. The
-            variables of the spectra keep the units of the data in their
-            ``data_units`` attribute.
+            ``lat`` coordinates, for the minimaps of the plots. The slopes
+            hold the range of their fit in their ``kmin`` and ``kmax``
+            attributes (see `xoa.spectral.spectral_slope`).
         """
         xspectral = _xspectral()
         spec = self._mean_members(self.spectrum(ds)).compute()
@@ -184,10 +182,6 @@ class SpectralComp:
         }
         for name, dso in out.items():
             out[name] = self._keep_location(dso, ds).assign_attrs(ds.attrs)
-        for var, da in out["spectrum"].data_vars.items():
-            if "units" in ds[var].attrs:
-                da.attrs["data_units"] = ds[var].attrs["units"]
-        out["slope"].attrs.update(slope_min=_attr(kmin), slope_max=_attr(kmax))
         return out
 
     def spectrum(self, ds: xr.Dataset) -> xr.Dataset:
@@ -258,11 +252,6 @@ class SpectralComp:
         tree.update(xr.DataTree.from_dict({name: ds}))
 
 
-def _attr(value):
-    """A netcdf/zarr friendly attribute value: NaN for None."""
-    return np.nan if value is None else float(value)
-
-
 class WavenumberSpectralComp(SpectralComp):
     """Isotropic wavenumber spectra of horizontal fields, averaged over time.
 
@@ -325,17 +314,7 @@ class FrequencySpectralComp(SpectralComp):
         self.segment = segment
 
     def spectrum(self, ds: xr.Dataset) -> xr.Dataset:
-        """Welch spectra along time."""
+        """Welch spectra along time, over segments of `segment`."""
         return _xspectral().frequency_spectrum(
-            ds, dim="time", nperseg=self._nperseg(ds), min_valid=self.min_valid
+            ds, dim="time", nperseg=self.segment, min_valid=self.min_valid
         )
-
-    def _nperseg(self, ds: xr.Dataset) -> int | None:
-        """Number of time steps of the segments, or None for the whole series."""
-        if self.segment is None:
-            return None
-        step = pd.Timedelta(np.diff(ds.time.values).min())
-        nperseg = int(pd.Timedelta(self.segment) / step)
-        if nperseg < 2:
-            raise ArmoorError(f"Segments of {self.segment} are shorter than two time steps")
-        return nperseg

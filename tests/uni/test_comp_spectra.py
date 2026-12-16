@@ -9,6 +9,8 @@ import xarray as xr
 
 pytest.importorskip("xoa.spectral")
 
+from xoa.exceptions import XoaError
+
 from armoor import ArmoorError
 from armoor.comp.comparison import get_comparison
 from armoor.comp.spectra import (
@@ -93,14 +95,14 @@ def test_wavenumber_trees(ssh_pair):
     assert spec["ssh"].dims == ("wavenumber",)  # averaged over time
     assert spec.wavenumber.attrs["units"] == "cpkm"
     assert spec.attrs["data_name"] == "alti"
-    assert spec["ssh"].attrs["data_units"] == "m"
+    assert spec["ssh"].attrs["units"] == "m2 cpkm-1"
     assert spec.lon.dims == ("y", "x")  # kept for the minimap
 
     bands = dtref["band_variance"].to_dataset()
     assert list(bands.band.values) == list(WavenumberSpectralComp.bands)
 
     slope = dtref["slope"].to_dataset()
-    assert slope.attrs["slope_min"] == pytest.approx(1 / 300)
+    assert slope["ssh"].attrs["kmin"] == pytest.approx(1 / 300)
     diff = dtcomps["slope_diff"].to_dataset()["ssh"]
     expected = dtprod["slope"].to_dataset()["ssh"] - slope["ssh"]
     np.testing.assert_allclose(diff, expected)
@@ -209,7 +211,7 @@ def test_frequency_whole_series():
 
 def test_frequency_short_segment():
     ds = mooring(1.0)
-    with pytest.raises(ArmoorError, match="shorter than two time steps"):
+    with pytest.raises(XoaError, match="two points"):
         FrequencySpectralComp(ds, ds, segment="1h").compute()
 
 
@@ -259,19 +261,3 @@ def test_output_spec_spectra_data_key():
         spec.data_key()
         != OutputSpec(concat_along=("time",), member_mean_only=True, spectra=True).data_key()
     )
-
-
-@pytest.mark.parametrize(
-    "units, label",
-    [
-        ("degrees_celsius", "Power spectral density [°C² / cpd]"),
-        ("m s-1", "Power spectral density [(m s-1)² / cpd]"),
-        (None, "Power spectral density"),
-    ],
-)
-def test_psd_label(units, label):
-    """The label avoids the superscript minus, which the fonts lack."""
-    from armoor.comp.plot import _psd_label
-
-    attrs = {"data_units": units} if units else {}
-    assert _psd_label(xr.DataArray([1.0], attrs=attrs), "cpd") == label
