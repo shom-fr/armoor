@@ -22,8 +22,10 @@ from armoor.plot import (
     format_time_label,
     format_vertical_label,
     get_output_vminmax,
+    plot_spectra,
     save_figure,
 )
+from armoor.spectra import read_spectra
 from armoor.data.datatype import (
     DataEddies,
     DataMeteo,
@@ -1623,6 +1625,40 @@ class PlotOceanModel(_PlotDataBase):
         )
 
 
+    def _spectrum(self, prefix):
+        """Plot the spectral analysis of each variable (see `armoor.spectra`).
+
+        One figure per variable, see `armoor.plot.plot_spectra`.
+
+        Parameters
+        ----------
+        prefix : str
+            Prefix of the figure names: the output type.
+        """
+        spectra = read_spectra(self.dt)
+        attrs = spectra["spectrum"].attrs
+        data_name = attrs["data_name"]
+        t_title, t_name = format_time_label(attrs)
+        v_title, v_name = format_vertical_label(attrs)
+        title_lines = [data_name, self.metazone]
+        title_lines += [part.strip() for part in (t_title, v_title) if part.strip()]
+        for var in spectra["spectrum"].data_vars:
+            fig = plot_spectra(
+                {data_name: spectra}, var, title_lines, ["k"], ax_minimap=self.ax_minimap
+            )
+            self.save_figure(
+                fig, f"data/plot/{self.metazone}/{prefix}_{data_name}_{var}{t_name}{v_name}.png"
+            )
+
+    def wavenumber_spectrum(self):
+        """Plot the wavenumber spectra of each variable."""
+        self._spectrum("wavenumber_spectrum")
+
+    def frequency_spectrum(self):
+        """Plot the frequency spectra of each variable."""
+        self._spectrum("frequency_spectrum")
+
+
 class PlotEddies(_PlotDataBase):
     """Plot methods for eddy-detection tool output (contour_lat/contour_lon,
     center_lat/center_lon, eddy_type, vmax_area -- no depth/ptemp/sal, so
@@ -1682,7 +1718,8 @@ def get_plotter(nc, metazone, vminmax=None):
         already open.
     """
     dt = xr.open_datatree(nc)
-    type_name = dt.children["data"].attrs.get("data_type")
+    # "data" node, or "spectrum" one of the spectral outputs (see armoor.spectra)
+    type_name = next(iter(dt.children.values())).attrs.get("data_type")
     plot_cls = get_data_type_by_name(type_name).plotter_cls
     return plot_cls(dt, metazone, vminmax)
 

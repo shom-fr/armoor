@@ -24,7 +24,9 @@ from xoa.geo import bearing, haversine
 import armoor.ranges as ranges
 from armoor import ArmoorError
 from armoor.chunks import MAP, POINT
+from armoor.comp.spectra import SpectralComp
 from armoor.output_spec import OutputSpec, check_outputs_params
+from armoor.spectra import get_spectra
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +56,9 @@ class Comparison:
     #: grid cells: an observation is a measurement, whatever the spacing of the
     #: interpolation levels or of the grid of a gridded observation product.
     stats_weighted = False
+    #: Variables whose spectra are compared by the outputs whose `OutputSpec`
+    #: has ``spectra``, all the common ones when empty (see `compute_spectra`)
+    spectral_vars = ()
 
     def __init_subclass__(cls, **kwargs):
         """Register `cls` in the module-level registry under its `name`.
@@ -263,6 +268,37 @@ class Comparison:
         """
         return dt_comps
 
+    def compute_spectra(self, ds_prod, ds_ref, spectral_dim, oparams=None):
+        """Compute the spectral comparison of the combined data of an output.
+
+        Called instead of the statistics for the outputs whose `OutputSpec`
+        has ``spectra``, once the files of a group are combined.
+
+        Parameters
+        ----------
+        ds_prod : xarray.Dataset
+            Product data, combined over the files of the group.
+        ds_ref : xarray.Dataset
+            Reference data, combined over the files of the group.
+        spectral_dim : str
+            Dimension of the spectra (`OutputSpec` ``spectra``).
+        oparams : dict, optional
+            Output configuration, see `armoor.spectra.Spectra.from_output`.
+
+        Returns
+        -------
+        tuple of xarray.DataTree or None
+            ``(prod, ref, comps)`` trees, see `armoor.comp.spectra.SpectralComp`,
+            or None if a dataset has too few points for a spectrum (see
+            `armoor.spectra.Spectra.check`), like a time interval with a
+            single sample.
+        """
+        spectra = get_spectra(spectral_dim, oparams, variables=self.spectral_vars)
+        if reason := spectra.check(ds_ref) or spectra.check(ds_prod):
+            logger.warning(f"No {spectral_dim} spectra: {reason}")
+            return None
+        return SpectralComp(spectra, ds_prod, ds_ref).compute()
+
 
 class CompSst(Comparison):
     """Comparison of satellite sea surface temperature against products."""
@@ -358,8 +394,12 @@ class CompAlti(Comparison):
             member_mean_only=True,
         ),
         "maps": OutputSpec(split_by=("time",), stats_over=("time",), include_period=True),
+        # One spectrum per time interval, or a time step with tfreq. The
+        # spectra of the members are averaged: keep them (see SpectralComp)
+        "spectrum": OutputSpec(split_by=("time",), concat_along=("time",), spectra="wavenumber"),
     }
     comp_vars = ["sla", "ke", "ke_geos", "eke", "mke", "mke_geos"]
+    spectral_vars = ("ssh", "sla")
 
     def select_common_vars(self, dsref, dsprod):
         """Keep only the variables that both sides provide.
@@ -569,6 +609,15 @@ class CompMooring(_ForcedDepthVLevelMixin, Comparison):
             concat_along=("time",),
             stats_over=("time",),
             member_mean_only=True,
+        ),
+        # One spectrum per time interval and depth: a time step (tfreq) has
+        # none. The spectra of the members are averaged: keep them (see
+        # SpectralComp)
+        "spectrum": OutputSpec(
+            split_by=("time", "z"),
+            concat_along=("time",),
+            spectra="frequency",
+            conflicts={"time": ("tfreq",)},
         ),
     }
     comp_vars = ["ptemp", "sal", "pdens", "temp", "sndspeed", "cdir", "cspeed"]

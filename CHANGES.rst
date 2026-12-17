@@ -7,6 +7,34 @@ Develop
 New features
 ------------
 
+- Added a ``spectrum`` output to ``armoor-comp-alti`` and
+  ``armoor-comp-mooring``: power spectral densities of the products and of
+  the reference, their slopes and their variance in bands of scales, and
+  their ratios (new ``armoor.comp.spectra.SpectralComp``). The spectra of
+  the product members are averaged, rather than the spectrum of their
+  average, which would lack the energy of their spread. The spectra are
+  computed once the colocated files are combined (new ``spectra`` field of
+  ``armoor.output_spec.OutputSpec``, the dimension of the spectra, and
+  ``armoor.comp.comparison.Comparison.compute_spectra``), and plotted by
+  ``armoor.comp.plot.PlotComp.spectrum``. The new ``segment`` output option
+  sets the length of the Welch segments of the frequency spectra.
+  There is one spectrum per time interval (``trange_seq``, or the whole
+  ``tbound``) and per level (``vlevel``): the spectra of the levels of a
+  vertical interval (``vrange``) are averaged. A time step (``tfreq``) has
+  a wavenumber spectrum but no frequency spectrum, and an interval with a
+  single sample is skipped with a warning.
+- Added the ``wavenumber_spectrum`` and ``frequency_spectrum`` outputs to
+  ``armoor-data``, for the ocean-model-shaped sources: the same spectra,
+  slopes and band variances of a single dataset, without comparison,
+  plotted by ``armoor.data.plot.PlotOceanModel``. The wavenumber spectra
+  need a grid (no ``cloud`` nor ``section``). The ``segment`` output option
+  is also available.
+- Added ``armoor.spectra``, the spectral analysis of a dataset shared by
+  ``armoor-data`` and ``armoor-comp-*``: ``Spectra``, with
+  ``WavenumberSpectra`` for the isotropic wavenumber spectra of horizontal
+  fields and ``FrequencySpectra`` for the frequency spectra of time series,
+  computed with ``xoa.spectral``, and ``get_spectra`` to get the one of an
+  output. Their figure is drawn by ``armoor.plot.plot_spectra``.
 - Added a ``variables`` option to each ``[outputs]`` block of the
   ``armoor-comp-*`` configuration: only the figures of these variables are
   drawn (default: all of them). The tutorials use it, along with shorter

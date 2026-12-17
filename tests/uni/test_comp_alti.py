@@ -104,6 +104,8 @@ def comp_alti_run(tmp_path_factory, synth_model_file):
     otype=diagdisp_sel
     [[global_dispersion]]
     otype=diagdisp_glob
+    [[spectrum]]
+    otype=spectrum
 """)
 
     metafile = tmp_path / "metazones.cfg"
@@ -345,3 +347,36 @@ def test_plot_diagdisp_glob(comp_alti_run):
     assert {f.name for f in files} == {
         f"diagdisp_glob_{v}_{PROD}.png" for v in COMPARED | {"mke_geos"}
     }
+
+
+# --- spectrum ---------------------------------------------------------------
+
+
+def test_spectrum_outputs(comp_alti_run):
+    """spectrum: one output per day (tfreq), without the period file."""
+    otype_dir = comp_alti_run / "output" / ZONE / REF / "spectrum"
+    assert {p.name for p in otype_dir.iterdir()} == set(DAYS)
+
+
+@pytest.mark.parametrize("day", DAYS)
+def test_spectrum_output(comp_alti_run, day):
+    """The spectrum output holds the wavenumber spectra of the sea surface
+    heights only (ssh, sla)."""
+    pytest.importorskip("xoa.spectral")
+    path = _output_zarr(comp_alti_run, "spectrum", day)
+    for branch, sub in (("ref", "spectrum"), ("prod", "spectrum"), ("comp", "ratio")):
+        assert _group_vars(path, branch, sub) == {"ssh", "sla"}
+    dt = xr.open_datatree(path)
+    spec = dt[PROD]["ref"]["spectrum"].to_dataset()
+    assert spec["ssh"].dims == ("wavenumber",)
+    assert spec.wavenumber.attrs["units"] == "cpkm"
+    assert spec.attrs["data_name"] == REF
+    assert bool((spec["ssh"] > 0).all())
+    dt.close()
+
+
+def test_plot_spectrum(comp_alti_run):
+    pytest.importorskip("xoa.spectral")
+    day = DAYS[0]
+    files = _plot(_output_zarr(comp_alti_run, "spectrum", day), "spectrum", comp_alti_run)
+    assert {f.name for f in files} == {f"spectrum_{v}_{day}.png" for v in ("ssh", "sla")}

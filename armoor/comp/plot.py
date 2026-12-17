@@ -24,11 +24,13 @@ from armoor.plot import (
     format_vertical_label,
     get_output_option,
     get_output_vminmax,
+    plot_spectra,
     save_figure,
 )
 from armoor.comp import GROUP_SUFFIX, METRIC_LABELS
 from armoor.comp.comparison import get_comparison
 from armoor.data.load import StagedDataset
+from armoor.spectra import read_spectra
 
 logger = logging.getLogger(__name__)
 
@@ -1964,6 +1966,43 @@ class PlotComp(MethodRegistry):
                 dsprod_all.close()
                 dscomp_all.close()
         return None
+
+    def spectrum(self):
+        """Plot the spectra of the products against the reference.
+
+        One figure per variable, see `armoor.plot.plot_spectra`, with the
+        variance of each product relative to the reference in each band
+        (see `armoor.comp.spectra.SpectralComp`).
+        """
+        prods = list(self.dt.children.keys())
+        ref = read_spectra(self.dt[prods[0]]["ref"])
+        ref_name = ref["spectrum"].attrs.get("data_name")
+        spectra = {ref_name: ref}
+        for prod in prods:
+            nodes = read_spectra(self.dt[prod]["prod"])
+            spectra[nodes["spectrum"].attrs["data_name"]] = nodes
+        colors = ["k", *LINE_COLORS[: len(prods)]]
+        t_title, t_name = format_time_label(ref["spectrum"].attrs)
+        v_title, v_name = format_vertical_label(ref["spectrum"].attrs)
+        title_lines = [self.plot_title, self.metazone]
+        title_lines += [part.strip() for part in (t_title, v_title) if part.strip()]
+        figname = (
+            "{self.func_comp}/plot/{self.metazone}/{ref_name}/spectrum_{var}{t_name}{v_name}.png"
+        )
+
+        prod_vars = set.intersection(
+            *(set(nodes["spectrum"].data_vars) for nodes in list(spectra.values())[1:])
+        )
+        vars_to_plot = [v for v in ref["spectrum"].data_vars if v in prod_vars and self._wants(v)]
+        for var in vars_to_plot:
+            fig = plot_spectra(
+                spectra, var, title_lines, colors, ref=ref_name, ax_minimap=self.ax_minimap
+            )
+            self.save_figure(fig, figname.format(**locals()))
+
+        for nodes in spectra.values():
+            for ds in nodes.values():
+                ds.close()
 
     def save_figure(self, fig, filename):
         """Save figure."""

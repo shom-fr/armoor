@@ -42,6 +42,10 @@ ouputs
           By default every compared variable is drawn. Theta-S diagrams
           (``mdiagts``/``udiagts``) combine several variables and are always
           drawn. The ``zarr``/``netcdf`` outputs keep every variable.
+        - ``segment``: (optional, ``spectrum`` output of ``armoor-comp-mooring``)
+          length of the Welch segments of the frequency spectra, like
+          ``segment = 15D``: shorter segments give smoother spectra, with a
+          coarser resolution. By default, the whole time series is used.
 
         .. grid:: 3
 
@@ -82,6 +86,20 @@ ouputs
                 .. image:: images/comp_timeseries.png
                 
                 :download:`Download <images/comp_timeseries.png>`
+                
+            .. grid-item-card:: Spectra (``spectrum``)
+
+                Power spectral densities of the products and of the reference
+                in log-log space, with their slopes and the bands of scales,
+                and the ratio of their variance in each band: wavenumber
+                spectra of the sea surface height (``armoor-comp-alti``) and
+                frequency spectra of the time series (``armoor-comp-mooring``).
+                One figure per time interval (``trange_seq``, or the whole
+                ``tbound``) and level.
+                
+                .. image:: images/comp_spectrum.png
+                
+                :download:`Download <images/comp_spectrum.png>`
                 
             .. grid-item-card:: Multiple vertical profiles (``mvprofiles``)
 

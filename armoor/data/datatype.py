@@ -198,6 +198,29 @@ class DataOceanModel(DataType):
             # longer holds the full series to compute it from directly.
             split_by=("time", "z"),
         ),
+        "wavenumber_spectrum": OutputSpec(
+            # Isotropic wavenumber spectra of the maps, averaged over each
+            # time interval (trange_seq, or the whole tbound) or of each
+            # time step (tfreq), and over the levels of a vertical interval
+            # (see armoor.spectra.Spectra): one zarr per time and vertical
+            # group, combined along time. Needs a grid, not points nor a
+            # section.
+            split_by=("time", "z"),
+            concat_along=("time",),
+            spectra="wavenumber",
+            conflicts={"horizontal": ("cloud", "section")},
+        ),
+        "frequency_spectrum": OutputSpec(
+            # Frequency spectra of the time series at each point or grid
+            # cell, averaged over them and over the levels of a vertical
+            # interval (see armoor.spectra.Spectra): one zarr per time
+            # interval (trange_seq, or the whole tbound) and vertical
+            # group, combined along time. A time step (tfreq) has none.
+            split_by=("time", "z"),
+            concat_along=("time",),
+            spectra="frequency",
+            conflicts={"time": ("tfreq",)},
+        ),
     }
 
 

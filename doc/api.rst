@@ -24,6 +24,7 @@ Package API
     armoor.output_spec
     armoor.plot
     armoor.ranges
+    armoor.spectra
     armoor.stats
     armoor.cli
     armoor.cli.coloc
@@ -49,6 +50,7 @@ Package API
     armoor.comp.misc
     armoor.comp.output
     armoor.comp.plot
+    armoor.comp.spectra
     armoor.comp.stats
     armoor.data
     armoor.data.datatype

@@ -19,6 +19,7 @@ import armoor.ranges as ranges
 from armoor.data import INTERP_PARAMS_USER
 from armoor.data.datatype import DataType, get_data_type_by_name
 from armoor.output_spec import OutputSpec
+from armoor.spectra import get_spectra
 from armoor.interp import is_vinterp
 from armoor.data.interp import (
     process_time_interpolation,
@@ -1491,7 +1492,8 @@ class OutputProcessor:
 
         Returns
         -------
-        Path to generated output file
+        Path to generated output file, or None if the group has none, like a
+        time interval without spectra
 
         Raises
         ------
@@ -1521,6 +1523,17 @@ class OutputProcessor:
                 dsouts[ds_name] = ds
 
             del dts0
+
+            if spec.spectra:
+                # The spectral analysis of the data combined over the files
+                # replaces them (see armoor.spectra.NODES). A group with too
+                # few points, like a time interval with a single sample, has
+                # no output.
+                spectra = get_spectra(spec.spectra, output)
+                if reason := spectra.check(dsouts["data"]):
+                    logger.warning(f"Skipping the group {name_sort} of output {oname}: {reason}")
+                    return None
+                dsouts = spectra.compute(dsouts["data"])
 
             # Save as zarr
             return self._save_datatree_output(

@@ -466,3 +466,100 @@ def shadow_line(x, y, ax, label=None, color='k'):
     """Plot a shadow line."""
     ax.plot(x, y - 0.2, color='gray', linewidth=3, alpha=0.3)
     ax.plot(x, y, label=label, color=color, linewidth=2)
+
+
+def slope_range_label(attrs, units):
+    """Label of the range of the slope fits, from the attrs of a slope.
+
+    The range is in the ``kmin`` and ``kmax`` attributes set by
+    `xoa.spectral.spectral_slope`, NaN meaning unbounded.
+    """
+    kmin, kmax = attrs.get("kmin", np.nan), attrs.get("kmax", np.nan)
+    if np.isnan(kmin) and np.isnan(kmax):
+        return "slopes fitted over the whole spectrum"
+    kmin = "0" if np.isnan(kmin) else f"{kmin:.3g}"
+    kmax = "∞" if np.isnan(kmax) else f"{kmax:.3g}"
+    return f"slopes fitted over [{kmin}, {kmax}] {units}"
+
+
+def plot_spectra(spectra, var, title_lines, colors, ref=None, ax_minimap=None):
+    """Plot the spectral analyses of a variable in one figure.
+
+    The spectra in log-log space on the left, with the bands of scales
+    shaded and the fitted slopes in the legend, and the variance in each
+    band on the right, relative to the reference if any.
+
+    Parameters
+    ----------
+    spectra : dict
+        Data names mapped to their ``spectrum``, ``slope`` and
+        ``band_variance`` datasets (see `armoor.spectra.read_spectra`). The
+        first one, drawn thicker, gives the bands, the range of the slopes
+        and the location of the minimap.
+    var : str
+        Variable to plot.
+    title_lines : list of str
+        First lines of the title, completed by the variable and the range
+        of the slope fits.
+    colors : list
+        Colors of the lines, in the order of `spectra`.
+    ref : str, optional
+        Name of the reference in `spectra`: the band variances are then
+        relative to it.
+    ax_minimap : list, optional
+        Position of the minimap of the location of the data, if any.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+    """
+    from xoa.plot import add_spectral_bands, plot_band_variance, plot_minimap, plot_spectrum
+
+    plt = _get_plt()
+    first = next(iter(spectra.values()))
+    ds_first = first["spectrum"]
+    dim = "wavenumber" if "wavenumber" in ds_first.dims else "frequency"
+    units = ds_first[dim].attrs.get("units", "")
+
+    fig, (ax_spec, ax_band) = plt.subplots(
+        1, 2, figsize=(12, 5.5), gridspec_kw={"width_ratios": [3, 2]}
+    )
+    fig.subplots_adjust(top=0.78, wspace=0.3)
+    title_lines = [*title_lines, f"{var}, {slope_range_label(first['slope'][var].attrs, units)}"]
+    fig.suptitle("\n".join(title_lines), y=0.99)
+
+    band_variances = {}
+    for iline, ((name, nodes), color) in enumerate(zip(spectra.items(), colors)):
+        slope = float(nodes["slope"][var].squeeze())
+        label = f"{name} (slope {slope:.2f})" if np.isfinite(slope) else name
+        da = nodes["spectrum"][var]
+        plot_spectrum(
+            da.rename(label),
+            ax=ax_spec,
+            dim=dim,
+            inverse_axis=iline == 0,
+            legend=False,
+            color=color,
+            lw=2 if iline == 0 else 1.5,
+            # A few wavenumbers only on small domains: show the points
+            marker="o" if da.sizes[dim] < 5 else None,
+        )
+        band_variances[name] = nodes["band_variance"][var]
+    add_spectral_bands(ax_spec, first["band_variance"][var])
+    ax_spec.legend(loc="lower left", fontsize=7)
+
+    plot_band_variance(band_variances, ax=ax_band, ref=ref, log=True)
+    ax_band.set_title(f"Variance per band, relative to {ref}" if ref else "Variance per band")
+
+    if ax_minimap is not None and "lon" in ds_first.coords and "lat" in ds_first.coords:
+        plot_minimap(
+            (ds_first.lon, ds_first.lat),
+            ax=ax_minimap,
+            fig=fig,
+            plot_coords="filledbox" if ds_first.lon.ndim == 2 else "points",
+            coords_markersize=4,
+            gridlines_draw_labels=True,
+            gridlines_xlabel_style={'size': 6},
+            gridlines_ylabel_style={'size': 6},
+        )
+    return fig

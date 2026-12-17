@@ -373,7 +373,7 @@ class OutputProcessor:
 
             # Generate statistics and comparisons
             processed_datasets = self._generate_statistics_and_comparisons(
-                sorted_prods, mparams, spec, output
+                sorted_prods, mparams, spec, output, oparams
             )
             # Save outputs
             staged = StagedDataset("", metazone=metazone, comp_func=self.func_comp, stage="output")
@@ -490,6 +490,7 @@ class OutputProcessor:
         mparams: Dict[str, Any],
         spec: OutputSpec,
         output,
+        oparams=None,
     ) -> Dict[str, Dict]:
         """
         Generate statistics and comparisons for all products.
@@ -502,6 +503,10 @@ class OutputProcessor:
             Metazone parameters
         spec
             Specification of the output type
+        output
+            Output type name (``otype``)
+        oparams
+            Output configuration, passed to the spectral comparison
 
         Returns
         -------
@@ -526,8 +531,46 @@ class OutputProcessor:
                 for data_type in DATA_TYPES:
                     concatenated_data = self._concatenate_datasets(stats_data[data_type], spec)
                     dss[prod_name][data_type][sort_key] = concatenated_data
+                if spec.spectra:
+                    self._compute_spectra(dss[prod_name], sort_key, spec, oparams)
 
         return dss
+
+    def _compute_spectra(
+        self, datasets: dict[str, dict], sort_key: str, spec: OutputSpec, oparams=None
+    ):
+        """
+        Replace the combined data of a sorting group by their spectral comparison.
+
+        A group without spectra, like a time interval with a single sample,
+        is removed, so it is not saved.
+
+        Parameters
+        ----------
+        datasets
+            Combined datasets of a product, organized by data type and
+            sorting key: those of `sort_key` are replaced in place by the
+            nodes of `Comparison.compute_spectra`
+        sort_key
+            Sorting key identifier
+        spec
+            Specification of the output type, whose ``spectra`` is the
+            dimension of the spectra
+        oparams
+            Output configuration
+        """
+        ds_prod = datasets["prod"][sort_key]["data"]
+        ds_ref = datasets["ref"][sort_key]["data"]
+        trees = self.comparison.compute_spectra(ds_prod, ds_ref, spec.spectra, oparams)
+        if trees is None:
+            logger.warning(f"Skipping the group {sort_key}: no spectra")
+            for data_type in DATA_TYPES:
+                del datasets[data_type][sort_key]
+            return
+        for data_type, tree in zip(DATA_TYPES, trees):
+            datasets[data_type][sort_key] = {
+                name: node.to_dataset() for name, node in tree.children.items()
+            }
 
     def _compute_statistics_for_sort_group(
         self,
@@ -746,8 +789,13 @@ class OutputProcessor:
         # Create base output directory
         dirout = staged.output_dir("output", ref_name=ref_name, output=output)
 
-        # Get all sorting keys
-        sort_keys = list(sorted_prods[list(sorted_prods.keys())[0]]["prod"].keys())
+        # Get all sorting keys, but those of the groups that have no output,
+        # like the time intervals without spectra (see _compute_spectra)
+        sort_keys = [
+            sort_key
+            for sort_key in sorted_prods[list(sorted_prods.keys())[0]]["prod"]
+            if all(sort_key in dss["prod"] for dss in processed_datasets.values())
+        ]
 
         # Save outputs for each sorting group, several stores at once
         futures = []
