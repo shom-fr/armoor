@@ -94,6 +94,8 @@ ouputs
                 and the ratio of their variance in each band: wavenumber
                 spectra of the sea surface height (``armoor-comp-alti``) and
                 frequency spectra of the time series (``armoor-comp-mooring``).
+                One figure per time interval (``trange_seq``, or the whole
+                ``tbound``) and level.
                 
                 .. image:: images/comp_spectrum.png
                 

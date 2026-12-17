@@ -144,7 +144,9 @@ outputs
     - ``timeseries``
     - ``maps``
     - ``spectrum``: isotropic wavenumber spectra of ``ssh`` and ``sla``,
-      averaged over time and over the model points (members), with their slopes between 300 and 100 km and their
+      averaged over each time interval (``trange_seq``, or the whole
+      ``tbound``), or of each time step (``tfreq``), and over the model
+      points (members), with their slopes between 300 and 100 km and their
       variance at large scales (above 300 km), in the mesoscale (300 to
       100 km) and at small scales (below 100 km). The spectra are computed
       on the reference grid (``href``), from the gradients (prewhitening)

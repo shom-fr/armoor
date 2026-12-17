@@ -1,9 +1,8 @@
 """Unit tests for the spectral comparison (armoor.comp.spectra) and its
 wiring into the comparison types (Comparison.compute_spectra, OutputSpec
-``spectra``)."""
+``spectra``). The analysis itself is tested in test_spectra."""
 
 import numpy as np
-import pandas as pd
 import pytest
 import xarray as xr
 
@@ -13,59 +12,11 @@ from xoa.exceptions import XoaError
 
 from armoor import ArmoorError
 from armoor.comp.comparison import get_comparison
-from armoor.comp.spectra import (
-    FrequencySpectralComp,
-    SpectralComp,
-    WavenumberSpectralComp,
-)
+from armoor.comp.spectra import SpectralComp
 from armoor.output_spec import OutputSpec
+from armoor.spectra import FrequencySpectra, Spectra, WavenumberSpectra
 
-
-def power_law_ssh(slope, nt=3, ny=64, nx=72, seed=0, smooth=None):
-    """SSH on a 1/20° grid whose isotropic spectrum is ~ k**slope.
-
-    `smooth` (km) applies a Gaussian low-pass filter, like the effective
-    resolution of a gridded altimetry product.
-    """
-    rng = np.random.default_rng(seed)
-    dx_km = 5.0
-    ky = np.fft.fftfreq(ny, dx_km)
-    kx = np.fft.fftfreq(nx, dx_km)
-    kk = np.hypot(ky[:, None], kx[None, :])
-    kk[0, 0] = np.inf
-    amp = kk ** ((slope - 1) / 2)
-    if smooth:
-        amp = amp * np.exp(-((kk * smooth) ** 2))
-    data = np.array(
-        [np.real(np.fft.ifft2(amp * np.exp(2j * np.pi * rng.random((ny, nx))))) for _ in range(nt)]
-    )
-    data = 0.1 * data / data.std()
-    lat1d = 45 + np.arange(ny) * dx_km / 111.2
-    lon1d = -10 + np.arange(nx) * dx_km / (111.2 * np.cos(np.radians(45)))
-    lon, lat = np.meshgrid(lon1d, lat1d)
-    return xr.Dataset(
-        {"ssh": (("time", "y", "x"), data, {"units": "m"})},
-        coords={
-            "time": pd.date_range("2024-01-01", periods=nt, freq="D"),
-            "lon": (("y", "x"), lon, {"standard_name": "longitude", "units": "degrees_east"}),
-            "lat": (("y", "x"), lat, {"standard_name": "latitude", "units": "degrees_north"}),
-        },
-    )
-
-
-def mooring(amp_m2, ndays=40, seed=0, name="mooring"):
-    """Hourly temperature at one depth with an M2 tide of amplitude `amp_m2`."""
-    rng = np.random.default_rng(seed)
-    time = pd.date_range("2024-01-01", periods=24 * ndays, freq="h")
-    hours = np.arange(time.size)
-    temp = (
-        14 + amp_m2 * np.cos(2 * np.pi * hours / 12.4206) + 0.01 * rng.standard_normal(hours.size)
-    )
-    return xr.Dataset(
-        {"temp": (("time", "z"), temp[:, None], {"units": "degrees_C"})},
-        coords={"time": time, "depth": ("z", [10.0]), "lon": -5.0, "lat": 47.0},
-        attrs={"data_name": name, "vlevel": 10.0},
-    )
+from .spectral_data import mooring, power_law_ssh
 
 
 @pytest.fixture
@@ -81,12 +32,12 @@ def ssh_pair():
 def test_abstract_spectrum():
     ds = mooring(1.0)
     with pytest.raises(NotImplementedError):
-        SpectralComp(ds, ds).compute()
+        SpectralComp(Spectra(), ds, ds).compute()
 
 
 def test_wavenumber_trees(ssh_pair):
     prod, ref = ssh_pair
-    dtprod, dtref, dtcomps = WavenumberSpectralComp(prod, ref).compute()
+    dtprod, dtref, dtcomps = SpectralComp(WavenumberSpectra(), prod, ref).compute()
     for tree in (dtprod, dtref):
         assert set(tree.children) == {"spectrum", "slope", "band_variance"}
     assert set(dtcomps.children) == {"ratio", "band_ratio", "slope_diff"}
@@ -99,7 +50,7 @@ def test_wavenumber_trees(ssh_pair):
     assert spec.lon.dims == ("y", "x")  # kept for the minimap
 
     bands = dtref["band_variance"].to_dataset()
-    assert list(bands.band.values) == list(WavenumberSpectralComp.bands)
+    assert list(bands.band.values) == list(WavenumberSpectra.bands)
 
     slope = dtref["slope"].to_dataset()
     assert slope["ssh"].attrs["kmin"] == pytest.approx(1 / 300)
@@ -111,7 +62,7 @@ def test_wavenumber_trees(ssh_pair):
 def test_wavenumber_smoothed_reference(ssh_pair):
     """The smoothed reference has less small scale energy than the product."""
     prod, ref = ssh_pair
-    _, _, dtcomps = WavenumberSpectralComp(prod, ref).compute()
+    _, _, dtcomps = SpectralComp(WavenumberSpectra(), prod, ref).compute()
     band_ratio = dtcomps["band_ratio"].to_dataset()["ssh"]
     assert float(band_ratio.sel(band="small")) > 5
     assert 0.5 < float(band_ratio.sel(band="large")) < 2
@@ -119,18 +70,19 @@ def test_wavenumber_smoothed_reference(ssh_pair):
 
 def test_wavenumber_slope():
     ds = power_law_ssh(-5, nt=4, ny=128, nx=128)
-    comp = WavenumberSpectralComp(ds, ds, slope_range=(1 / 150, 1 / 20))
+    comp = SpectralComp(WavenumberSpectra(slope_range=(1 / 150, 1 / 20)), ds, ds)
     _, dtref, _ = comp.compute()
     assert float(dtref["slope"].to_dataset()["ssh"]) == pytest.approx(-5, abs=0.3)
 
 
 def test_variables_selection_and_members(ssh_pair):
-    """Only the variables of the class with the spectral dims are kept, and the
-    product members are kept until their spectra are averaged."""
+    """Only the common variables with the spectral dims are kept, restricted to
+    the variables of the analysis, and the product members are kept until
+    their spectra are averaged."""
     prod, ref = ssh_pair
     ref = ref.assign(ke_geos=ref.ssh**2, flag=("time", [1, 2, 3]))
     prod = xr.concat([prod, prod + 0.01], "member").assign(ke_geos=prod.ssh**2)
-    comp = WavenumberSpectralComp(prod, ref)
+    comp = SpectralComp(WavenumberSpectra(variables=["ssh"]), prod, ref)
     assert set(comp.dsprod.data_vars) == set(comp.dsref.data_vars) == {"ssh"}
     assert comp.dsprod.sizes["member"] == 2
     dtprod, _, _ = comp.compute()
@@ -149,12 +101,12 @@ def test_average_of_member_spectra():
         ds["temp"][:, 0] = 14 + 0.5 * np.cos(2 * np.pi * hours / 12.4206 + i * np.pi / 2)
     prod = xr.concat(members, "member", coords="minimal").assign_attrs(data_name="model")
     ref = mooring(0.5, name="ref")
-    _, _, dtcomps = FrequencySpectralComp(prod, ref, segment="10D").compute()
+    _, _, dtcomps = SpectralComp(FrequencySpectra(segment="10D"), prod, ref).compute()
     ratio = dtcomps["band_ratio"].to_dataset().temp.sel(band="semidiurnal")
     # Spectrum of the average: the four tides cancel out
     assert float(ratio.squeeze()) == pytest.approx(1, rel=0.1)
-    _, _, dtmean = FrequencySpectralComp(
-        prod.mean("member", keep_attrs=True), ref, segment="10D"
+    _, _, dtmean = SpectralComp(
+        FrequencySpectra(segment="10D"), prod.mean("member", keep_attrs=True), ref
     ).compute()
     assert float(dtmean["band_ratio"].to_dataset().temp.sel(band="semidiurnal").squeeze()) < 0.01
 
@@ -168,7 +120,7 @@ def test_common_mask_members(ssh_pair):
     ref["ssh"][:, :10, :10] = np.nan
     prod["ssh"][:, :, -5:, -5:] = np.nan
     prod["ssh"][0, :, 20:25, 20:25] = np.nan
-    comp = WavenumberSpectralComp(prod, ref)
+    comp = SpectralComp(WavenumberSpectra(), prod, ref)
     assert bool(comp.dsprod.ssh[:, :, :10, :10].isnull().all())
     assert bool(comp.dsref.ssh[:, -5:, -5:].isnull().all())
     assert bool(comp.dsref.ssh[:, 20:25, 20:25].notnull().all())
@@ -178,20 +130,20 @@ def test_common_mask(ssh_pair):
     prod, ref = ssh_pair
     ref = ref.copy(deep=True)
     ref["ssh"][:, :10, :10] = np.nan
-    comp = WavenumberSpectralComp(prod, ref)
+    comp = SpectralComp(WavenumberSpectra(), prod, ref)
     assert bool(comp.dsprod.ssh[:, :10, :10].isnull().all())
 
 
 def test_no_common_variable(ssh_pair):
     prod, ref = ssh_pair
     with pytest.raises(ArmoorError, match="No common variable"):
-        WavenumberSpectralComp(prod.rename(ssh="other"), ref).compute()
+        SpectralComp(WavenumberSpectra(), prod.rename(ssh="other"), ref).compute()
 
 
 def test_frequency_band_ratio():
     """The ratio of the semidiurnal variances is that of the squared M2 amplitudes."""
     prod, ref = mooring(0.5, seed=1, name="model"), mooring(1.0)
-    _, dtref, dtcomps = FrequencySpectralComp(prod, ref, segment="10D").compute()
+    _, dtref, dtcomps = SpectralComp(FrequencySpectra(segment="10D"), prod, ref).compute()
     spec = dtref["spectrum"].to_dataset()
     assert spec["temp"].dims == ("frequency", "z")
     assert spec.frequency.attrs["units"] == "cpd"
@@ -205,30 +157,51 @@ def test_frequency_band_ratio():
 
 def test_frequency_whole_series():
     ds = mooring(1.0, ndays=20)
-    _, dtref, _ = FrequencySpectralComp(ds, ds).compute()
+    _, dtref, _ = SpectralComp(FrequencySpectra(), ds, ds).compute()
     assert float(dtref["spectrum"].to_dataset().frequency[0]) == pytest.approx(1 / 20)
 
 
 def test_frequency_short_segment():
     ds = mooring(1.0)
     with pytest.raises(XoaError, match="two points"):
-        FrequencySpectralComp(ds, ds, segment="1h").compute()
+        SpectralComp(FrequencySpectra(segment="1h"), ds, ds).compute()
 
 
 # --- Comparison and OutputSpec ----------------------------------------------
 
 
 @pytest.mark.parametrize(
-    "func_comp, spectral_comp",
-    [("comp_alti", WavenumberSpectralComp), ("comp_mooring", FrequencySpectralComp)],
+    "func_comp, spectral_dim", [("comp_alti", "wavenumber"), ("comp_mooring", "frequency")]
 )
-def test_spectrum_otype(func_comp, spectral_comp):
-    comparison = get_comparison(func_comp)
-    assert comparison.spectral_comp is spectral_comp
-    spec = comparison.outputs_params["spectrum"]
-    assert spec.spectra
+def test_spectrum_otype(func_comp, spectral_dim):
+    spec = get_comparison(func_comp).outputs_params["spectrum"]
+    assert spec.spectra == spectral_dim
+    assert "time" in spec.split_by  # one spectrum per time interval
     assert spec.concat_along == ("time",)
     assert not spec.stats_over
+
+
+def test_spectrum_otype_tfreq():
+    """A time step (tfreq) has a wavenumber spectrum, not a frequency one."""
+    assert (
+        get_comparison("comp_alti").outputs_params["spectrum"].check_mparams({"tfreq": "1D"})
+        is None
+    )
+    assert get_comparison("comp_mooring").outputs_params["spectrum"].check_mparams({"tfreq": "1D"})
+
+
+def test_compute_spectra_too_short():
+    """No spectra for a time interval with a single sample."""
+    ds = mooring(1.0).isel(time=[0])
+    assert get_comparison("comp_mooring").compute_spectra(ds, ds, "frequency") is None
+
+
+def test_compute_spectra_variables(ssh_pair):
+    """comp_alti only compares the spectra of the sea surface height."""
+    prod, ref = ssh_pair
+    prod, ref = prod.assign(sla=prod.ssh, ke=prod.ssh), ref.assign(sla=ref.ssh, ke=ref.ssh)
+    _, dtref, _ = get_comparison("comp_alti").compute_spectra(prod, ref, "wavenumber")
+    assert set(dtref["spectrum"].to_dataset().data_vars) == {"ssh", "sla"}
 
 
 def test_compute_spectra_options():
@@ -236,14 +209,9 @@ def test_compute_spectra_options():
     the other ones are ignored."""
     prod, ref = mooring(0.5, seed=1), mooring(1.0)
     oparams = {"otype": "spectrum", "segment": "5D", "variables": None}
-    _, dtref, _ = get_comparison("comp_mooring").compute_spectra(prod, ref, oparams)
+    comparison = get_comparison("comp_mooring")
+    _, dtref, _ = comparison.compute_spectra(prod, ref, "frequency", oparams)
     assert float(dtref["spectrum"].to_dataset().frequency[0]) == pytest.approx(0.2)
-
-
-def test_compute_spectra_unsupported():
-    ds = mooring(1.0)
-    with pytest.raises(ArmoorError, match="No spectral comparison"):
-        get_comparison("comp_sst").compute_spectra(ds, ds)
 
 
 @pytest.mark.parametrize(
@@ -251,7 +219,12 @@ def test_compute_spectra_unsupported():
 )
 def test_output_spec_spectra_conflicts(kwargs):
     with pytest.raises(ValueError, match="Spectra"):
-        OutputSpec(spectra=True, **kwargs)
+        OutputSpec(spectra="frequency", **kwargs)
+
+
+def test_output_spec_spectra_unknown():
+    with pytest.raises(ValueError, match="No spectra along 'time'"):
+        OutputSpec(spectra="time")
 
 
 def test_output_spec_spectra_data_key():
@@ -259,5 +232,5 @@ def test_output_spec_spectra_data_key():
     spec = OutputSpec(concat_along=("time",), member_mean_only=True)
     assert (
         spec.data_key()
-        != OutputSpec(concat_along=("time",), member_mean_only=True, spectra=True).data_key()
+        != OutputSpec(concat_along=("time",), member_mean_only=True, spectra="frequency").data_key()
     )

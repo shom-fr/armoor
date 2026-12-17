@@ -14,6 +14,9 @@ SPLIT_DIMS = ("time", "z")
 #: Dimensions the files of a group can be concatenated along
 CONCAT_DIMS = ("time", "z", "obs")
 
+#: Dimensions of the spectra (see armoor.spectra)
+SPECTRAL_DIMS = ("wavenumber", "frequency")
+
 
 def _as_tuple(value, name):
     """Turn a string, a list or a tuple of strings into a tuple"""
@@ -70,10 +73,12 @@ class OutputSpec:
     member_mean_only: bool
         Comparisons: the plots of the output only use the member-averaged
         product, so the member-resolved data are not kept.
-    spectra: bool
-        Comparisons: compute the spectra of the data combined over the files
-        of a group, with the ``spectral_comp`` of the comparison (see
-        :mod:`armoor.comp.spectra`), instead of the statistics of each file.
+    spectra: {"wavenumber", "frequency"}, None
+        Compute the spectra along this dimension of the data combined over
+        the files of a group (see :func:`armoor.spectra.get_spectra`),
+        instead of the statistics of each file. Comparisons compare those of
+        the product and of the reference (see :mod:`armoor.comp.spectra`).
+        Split by time, for one spectrum per time interval.
 
     Raises
     ------
@@ -92,7 +97,7 @@ class OutputSpec:
     per_profile: bool = False
     keep_unmerged: bool = False
     member_mean_only: bool = False
-    spectra: bool = False
+    spectra: str | None = None
 
     def __post_init__(self):
         set_ = object.__setattr__  # frozen
@@ -111,6 +116,8 @@ class OutputSpec:
             )
         if "obs" in self.concat_along and len(self.concat_along) > 1:
             raise ValueError("Cannot concatenate along obs and another dimension")
+        if self.spectra is not None and self.spectra not in SPECTRAL_DIMS:
+            raise ValueError(f"No spectra along {self.spectra!r}: only along {SPECTRAL_DIMS}")
         if self.spectra and (self.stats_over or self.per_profile or self.keep_unmerged):
             raise ValueError("Spectra exclude stats_over, per_profile and keep_unmerged")
 

@@ -24,11 +24,13 @@ from armoor.plot import (
     format_vertical_label,
     get_output_option,
     get_output_vminmax,
+    plot_spectra,
     save_figure,
 )
 from armoor.comp import GROUP_SUFFIX, METRIC_LABELS
 from armoor.comp.comparison import get_comparison
 from armoor.data.load import StagedDataset
+from armoor.spectra import read_spectra
 
 logger = logging.getLogger(__name__)
 
@@ -126,20 +128,6 @@ def _drifter_map_extent(lonmin, lonmax, latmin, latmax):
         view_latmin, view_latmax = view_latmin - extra, view_latmax + extra
 
     return aspect_ratio, [view_lonmin, view_lonmax], [view_latmin, view_latmax], 1 / cosfac
-
-
-def _slope_range_label(attrs, units):
-    """Label of the range of the slope fits, from the attrs of a slope.
-
-    The range is in the ``kmin`` and ``kmax`` attributes set by
-    `xoa.spectral.spectral_slope`, NaN meaning unbounded.
-    """
-    kmin, kmax = attrs.get("kmin", np.nan), attrs.get("kmax", np.nan)
-    if np.isnan(kmin) and np.isnan(kmax):
-        return "slopes fitted over the whole spectrum"
-    kmin = "0" if np.isnan(kmin) else f"{kmin:.3g}"
-    kmax = "∞" if np.isnan(kmax) else f"{kmax:.3g}"
-    return f"slopes fitted over [{kmin}, {kmax}] {units}"
 
 
 matplotlib.use('Agg')
@@ -1982,90 +1970,39 @@ class PlotComp(MethodRegistry):
     def spectrum(self):
         """Plot the spectra of the products against the reference.
 
-        One figure per variable: the spectra in log-log space on the left,
-        with the bands of scales shaded and the fitted slopes in the legend,
-        and the ratio of the variance of each product to the reference in
-        each band on the right (see `armoor.comp.spectra.SpectralComp`).
+        One figure per variable, see `armoor.plot.plot_spectra`, with the
+        variance of each product relative to the reference in each band
+        (see `armoor.comp.spectra.SpectralComp`).
         """
-        from xoa.plot import add_spectral_bands, plot_band_variance, plot_spectrum
-
         prods = list(self.dt.children.keys())
-        dt_ref = self.dt[prods[0]]["ref"]
-        ds_ref = dt_ref["spectrum"].to_dataset()
-        ds_ref_slope = dt_ref["slope"].to_dataset()
-        ds_ref_band = dt_ref["band_variance"].to_dataset()
-        ref_name = ds_ref.attrs.get("data_name")
-        xtitle, ncname = format_vertical_label(ds_ref.attrs)
-        dim = "wavenumber" if "wavenumber" in ds_ref.dims else "frequency"
-        units = ds_ref[dim].attrs.get("units", "")
-        figname = "{self.func_comp}/plot/{self.metazone}/{ref_name}/spectrum_{var}{ncname}.png"
+        ref = read_spectra(self.dt[prods[0]]["ref"])
+        ref_name = ref["spectrum"].attrs.get("data_name")
+        spectra = {ref_name: ref}
+        for prod in prods:
+            nodes = read_spectra(self.dt[prod]["prod"])
+            spectra[nodes["spectrum"].attrs["data_name"]] = nodes
+        colors = ["k", *LINE_COLORS[: len(prods)]]
+        t_title, t_name = format_time_label(ref["spectrum"].attrs)
+        v_title, v_name = format_vertical_label(ref["spectrum"].attrs)
+        title_lines = [self.plot_title, self.metazone]
+        title_lines += [part.strip() for part in (t_title, v_title) if part.strip()]
+        figname = (
+            "{self.func_comp}/plot/{self.metazone}/{ref_name}/spectrum_{var}{t_name}{v_name}.png"
+        )
 
-        dts_prod = [self.dt[prod]["prod"] for prod in prods]
-        dss_prod = [dt_prod["spectrum"].to_dataset() for dt_prod in dts_prod]
-        dss_prod_slope = [dt_prod["slope"].to_dataset() for dt_prod in dts_prod]
-        dss_prod_band = [dt_prod["band_variance"].to_dataset() for dt_prod in dts_prod]
-
-        prod_vars = set.intersection(*(set(ds.data_vars) for ds in dss_prod))
-        vars_to_plot = [v for v in ds_ref.data_vars if v in prod_vars and self._wants(v)]
-
+        prod_vars = set.intersection(
+            *(set(nodes["spectrum"].data_vars) for nodes in list(spectra.values())[1:])
+        )
+        vars_to_plot = [v for v in ref["spectrum"].data_vars if v in prod_vars and self._wants(v)]
         for var in vars_to_plot:
-            fig, (ax_spec, ax_band) = plt.subplots(
-                1, 2, figsize=(12, 5.5), gridspec_kw={"width_ratios": [3, 2]}
+            fig = plot_spectra(
+                spectra, var, title_lines, colors, ref=ref_name, ax_minimap=self.ax_minimap
             )
-            fig.subplots_adjust(top=0.78, wspace=0.3)
-            title_lines = [self.plot_title, self.metazone]
-            if xtitle.strip():
-                title_lines.append(xtitle.strip())
-            title_lines.append(f"{var}, {_slope_range_label(ds_ref_slope[var].attrs, units)}")
-            fig.suptitle("\n".join(title_lines), y=0.99)
-
-            lines = [(ref_name, ds_ref, ds_ref_slope, ds_ref_band, "k")]
-            lines += [
-                (ds.attrs["data_name"], ds, ds_slope, ds_band, LINE_COLORS[iprod])
-                for iprod, (ds, ds_slope, ds_band) in enumerate(
-                    zip(dss_prod, dss_prod_slope, dss_prod_band)
-                )
-            ]
-            band_variances = {}
-            for iline, (name, ds, ds_slope, ds_band, color) in enumerate(lines):
-                slope = float(ds_slope[var].squeeze())
-                label = f"{name} (slope {slope:.2f})" if np.isfinite(slope) else name
-                da = ds[var]
-                plot_spectrum(
-                    da.rename(label),
-                    ax=ax_spec,
-                    dim=dim,
-                    inverse_axis=iline == 0,
-                    legend=False,
-                    color=color,
-                    lw=2 if iline == 0 else 1.5,
-                    # A few wavenumbers only on small domains: show the points
-                    marker="o" if da.sizes[dim] < 5 else None,
-                )
-                band_variances[name] = ds_band[var]
-            add_spectral_bands(ax_spec, ds_ref_band[var])
-            ax_spec.legend(loc="lower left", fontsize=7)
-
-            plot_band_variance(band_variances, ax=ax_band, ref=ref_name, log=True)
-            ax_band.set_title(f"Variance per band, relative to {ref_name}")
-
-            if "lon" in ds_ref.coords and "lat" in ds_ref.coords:
-                plot_coords = "filledbox" if ds_ref.lon.ndim == 2 else "points"
-                plot_minimap(
-                    (ds_ref.lon, ds_ref.lat),
-                    ax=self.ax_minimap,
-                    fig=fig,
-                    plot_coords=plot_coords,
-                    coords_markersize=4,
-                    gridlines_draw_labels=True,
-                    gridlines_xlabel_style={'size': 6},
-                    gridlines_ylabel_style={'size': 6},
-                )
-
             self.save_figure(fig, figname.format(**locals()))
 
-        for ds in [ds_ref, ds_ref_slope, ds_ref_band] + dss_prod + dss_prod_slope + dss_prod_band:
-            ds.close()
+        for nodes in spectra.values():
+            for ds in nodes.values():
+                ds.close()
 
     def save_figure(self, fig, filename):
         """Save figure."""

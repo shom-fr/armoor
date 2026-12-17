@@ -94,6 +94,27 @@ outputs
                 fixed once over the whole series. See ``vminmax`` and the
                 mapseries-specific parameters below.
 
+            .. grid-item-card:: Wavenumber spectra (``wavenumber_spectrum``)
+
+                Isotropic wavenumber spectra of the maps, averaged over
+                each time interval (``trange_seq``, or the whole
+                ``tbound``) or of each time step (``tfreq``), with their
+                slope and their variance in bands of scales, one figure per
+                variable, time interval and level (``vlevel``): the spectra
+                of the levels of a vertical interval (``vrange``) are
+                averaged. Needs a grid: ``cloud`` and ``section`` are not
+                permitted.
+
+            .. grid-item-card:: Frequency spectra (``frequency_spectrum``)
+
+                Frequency spectra of the time series, averaged over the
+                points, with their slope and their variance in the subtidal,
+                diurnal, semidiurnal and higher frequencies, one figure per
+                variable, time interval (``trange_seq``, or the whole
+                ``tbound``) and level (``vlevel``): the spectra of the
+                levels of a vertical interval (``vrange``) are averaged.
+                ``tfreq`` is not permitted. See ``segment`` below.
+
             .. grid-item-card:: Eddy detections PDF (``pdf_eddies``)
 
                 Probability-density plot of eddy detections (max
@@ -108,6 +129,11 @@ outputs
           variable, overriding the automatic mean/std-based scaling.
           Format is a dictionnary such as ``vminmax = {'ptemp': (15,25), 'sal': (33,36)}``.
           Variable names are those of the Armoor pivot format (see :ref:`Armoor conventions <varconventions>`).
+
+        - ``segment``: (optional, ``frequency_spectrum`` only) length of
+          the Welch segments of the frequency spectra, like
+          ``segment = 15D``: shorter segments give smoother spectra, with a
+          coarser resolution. The whole time series is used by default.
 
         The following parameters only take effect when ``otype=mapseries``,
         and only for vector variables (currents/wind, rendered as quiver

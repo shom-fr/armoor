@@ -352,11 +352,18 @@ def test_plot_diagdisp_glob(comp_alti_run):
 # --- spectrum ---------------------------------------------------------------
 
 
-def test_spectrum_output(comp_alti_run):
-    """The spectrum output holds the time-averaged wavenumber spectra of the
-    sea surface heights only (ssh, sla), without the period file."""
+def test_spectrum_outputs(comp_alti_run):
+    """spectrum: one output per day (tfreq), without the period file."""
+    otype_dir = comp_alti_run / "output" / ZONE / REF / "spectrum"
+    assert {p.name for p in otype_dir.iterdir()} == set(DAYS)
+
+
+@pytest.mark.parametrize("day", DAYS)
+def test_spectrum_output(comp_alti_run, day):
+    """The spectrum output holds the wavenumber spectra of the sea surface
+    heights only (ssh, sla)."""
     pytest.importorskip("xoa.spectral")
-    path = _output_zarr(comp_alti_run, "spectrum", "None")
+    path = _output_zarr(comp_alti_run, "spectrum", day)
     for branch, sub in (("ref", "spectrum"), ("prod", "spectrum"), ("comp", "ratio")):
         assert _group_vars(path, branch, sub) == {"ssh", "sla"}
     dt = xr.open_datatree(path)
@@ -370,5 +377,6 @@ def test_spectrum_output(comp_alti_run):
 
 def test_plot_spectrum(comp_alti_run):
     pytest.importorskip("xoa.spectral")
-    files = _plot(_output_zarr(comp_alti_run, "spectrum", "None"), "spectrum", comp_alti_run)
-    assert {f.name for f in files} == {"spectrum_ssh.png", "spectrum_sla.png"}
+    day = DAYS[0]
+    files = _plot(_output_zarr(comp_alti_run, "spectrum", day), "spectrum", comp_alti_run)
+    assert {f.name for f in files} == {f"spectrum_{v}_{day}.png" for v in ("ssh", "sla")}
